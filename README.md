@@ -2,9 +2,9 @@
 
 [![GateForge verification](https://github.com/Nazir1710/gateforge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Nazir1710/gateforge/actions/workflows/ci.yml)
 
-GateForge is an MIT-licensed API gateway built with FastAPI and async HTTPX. It authenticates and meters clients, routes requests to operator-configured upstreams, and exposes protected operational metrics. **Version 0.2.0** is prepared for the first public release.
+GateForge is an MIT-licensed API gateway built with FastAPI and async HTTPX. It authenticates and meters clients, routes requests to operator-configured upstreams, and exposes protected operational metrics. The current version is **0.2.0**.
 
-**Live demo:** Offline sample-data dashboard link pending GitHub Pages publication.
+**Offline demo** [Open the sample-data dashboard](https://nazir1710.github.io/gateforge/).
 
 [Quick start](#quick-start) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) · [Portfolio](docs/PORTFOLIO.md) · [Tests](#development) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
