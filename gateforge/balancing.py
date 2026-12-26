@@ -4,12 +4,15 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 import httpx
 
 from gateforge.cache_policy import CacheConfig
-from gateforge.circuit import CircuitBreaker, CircuitConfig
+from gateforge.circuit import CircuitBreaker, CircuitConfig, CircuitState
+
+
+StrategyName = Literal["round_robin", "weighted_round_robin", "least_active"]
 
 
 @dataclass(frozen=True)
@@ -31,7 +34,7 @@ class HealthConfig:
 @dataclass(frozen=True)
 class ServiceConfig:
     instances: tuple[InstanceConfig, ...]
-    strategy: str = "round_robin"
+    strategy: StrategyName = "round_robin"
     health_check: HealthConfig | None = None
     circuit_breaker: CircuitConfig | None = None
     cache: CacheConfig | None = None
@@ -59,7 +62,7 @@ class Backend:
         return f"backend-{self.index + 1}"
 
     @property
-    def circuit_state(self) -> str:
+    def circuit_state(self) -> CircuitState:
         return self.breaker.state if self.breaker.config is not None else "disabled"
 
     def observe(self, success: bool, generation: int, *, probe: bool = False) -> None:

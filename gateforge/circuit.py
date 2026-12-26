@@ -7,12 +7,15 @@ between awaits on one event loop, so no lock is needed.
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import Literal
 
 from gateforge.observability import safely
 
-CLOSED = "closed"
-OPEN = "open"
-HALF_OPEN = "half_open"
+# "disabled" is only reported, for an instance without a breaker.
+CircuitState = Literal["disabled", "closed", "open", "half_open"]
+CLOSED: CircuitState = "closed"
+OPEN: CircuitState = "open"
+HALF_OPEN: CircuitState = "half_open"
 
 
 @dataclass(frozen=True)
@@ -49,7 +52,7 @@ class CircuitBreaker:
     def __init__(self, config: CircuitConfig | None, clock: Callable[[], float]):
         self.config = config
         self._clock = clock
-        self.state = CLOSED
+        self.state: CircuitState = CLOSED
         self.failures = 0
         self.trials = 0
         # Bumped on every transition so results from an earlier state are ignored.
@@ -100,7 +103,7 @@ class CircuitBreaker:
             if self.failures >= self.config.failure_threshold:
                 self._transition(OPEN)
 
-    def _transition(self, state: str) -> None:
+    def _transition(self, state: CircuitState) -> None:
         previous = self.state
         self.state = state
         self.generation += 1

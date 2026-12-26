@@ -7,12 +7,13 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import cast
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
 from gateforge.auth import ALL_SERVICES, KeyRecord
-from gateforge.balancing import STRATEGIES, HealthConfig, InstanceConfig, ServiceConfig
+from gateforge.balancing import STRATEGIES, HealthConfig, InstanceConfig, ServiceConfig, StrategyName
 from gateforge.cache_policy import SCOPES, TOKEN, CacheConfig
 from gateforge.circuit import CircuitConfig
 from gateforge.memory_cache import DEFAULT_MAX_BYTES
@@ -177,7 +178,7 @@ def parse_service(raw: object) -> ServiceConfig:
             raise ValueError("Duplicate instance URL")
         destinations.add(normalized)
         instances.append(InstanceConfig(base, weight))
-    return ServiceConfig(tuple(instances), strategy, health,
+    return ServiceConfig(tuple(instances), cast(StrategyName, strategy), health,
                          parse_circuit_breaker(raw.get("circuit_breaker", {})), parse_cache(raw.get("cache")))
 
 
