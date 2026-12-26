@@ -15,6 +15,16 @@ describe("destination", () => {
       expect(() => proxyUrl({ service: "demo", path, query: "" })).toThrow();
     });
 
+  it.each(["a", "constructor", "__proto__", "toString", "-", "a".repeat(64), "a".repeat(65), "a".repeat(2000)])(
+    "accepts %j as the gateway does", (service) => {
+      expect(serviceError(service)).toBeNull();
+      expect(proxyUrl({ service, path: "echo", query: "" })).toBe(`/proxy/${service}/echo`);
+    });
+
+  it.each(["demo\n", "d.mo", "caf\u00e9", `${"a".repeat(65)}!`])("still refuses %j", (service) => {
+    expect(serviceError(service)).not.toBeNull();
+  });
+
   it("always builds a same-origin proxy path", () => {
     const url = proxyUrl({ service: "demo", path: "https://evil.example/a b", query: "q=a&b=#x" });
     expect(url.startsWith("/proxy/demo/https%3A/")).toBe(true);

@@ -5,6 +5,20 @@ from unittest.mock import patch
 from gateforge.config import load_routes
 
 
+class ServiceNameContractTests(unittest.TestCase):
+    """The dashboard validates names with the same rule; see frontend/src/lib/validate.ts."""
+
+    def test_any_length_and_property_like_names_are_accepted(self):
+        for name in ("a", "-", "constructor", "__proto__", "toString", "a" * 64, "a" * 65, "a" * 2000):
+            with self.subTest(name=name[:20]):
+                self.assertEqual(list(load_routes({name: "http://a.test"})), [name])
+
+    def test_other_characters_are_rejected(self):
+        for name in ("", "a b", "a/b", "a.b", "demo\n", "caf\u00e9"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                load_routes({name: "http://a.test"})
+
+
 class RouteConfigTests(unittest.TestCase):
     def test_default_and_environment_routes(self):
         with patch.dict(os.environ, {}, clear=True):
