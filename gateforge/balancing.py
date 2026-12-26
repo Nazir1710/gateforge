@@ -52,8 +52,6 @@ class Backend:
     consecutive_successes: int = 0
     active_requests: int = 0
     request_attempts: int = 0
-    tcp_connections_opened: int = 0
-    tcp_connect_failures: int = 0
     on_probe_result: Callable[[bool], None] | None = None
     probe_succeeded: bool = False
 
@@ -85,13 +83,6 @@ class Backend:
                 self.generation += 1
                 self.consecutive_failures = 0
                 self.consecutive_successes = 0
-
-    async def trace(self, event: str, _info: dict) -> None:
-        # HTTPX owns the sockets. Count connection events without inspecting the pool.
-        if event == "connection.connect_tcp.complete":
-            self.tcp_connections_opened += 1
-        elif event == "connection.connect_tcp.failed":
-            self.tcp_connect_failures += 1
 
 
 class Strategy(Protocol):

@@ -20,7 +20,7 @@ For weights `5, 2, 1`, the deterministic healthy sequence with configured-order 
 
 An event loop can switch between tasks at an `await`. If selection looked at active counts, performed I/O, and only then incremented the count, parallel tasks could repeatedly choose the same idle backend. `BackendPool.lease()` makes selection and the increment one synchronous operation on a worker. The lease subtracts from the active count in `finally`, including on a timeout or cancellation. The active count covers the upstream exchange. The separate gateway admission slot covers downstream delivery as well.
 
-The shared foreground HTTPX pool owns origin connections. Per-instance counters track attempts, active upstream exchanges, and successful or failed TCP opens via HTTPX's trace callback. Multiple sequential requests can reuse one connection. The counters observe connection events, and HTTPX manages live and idle sockets. [HTTPX trace extension](https://www.python-httpx.org/advanced/extensions/#trace)
+The shared foreground HTTPX pool owns origin connections. Per-instance counters track attempts and active upstream exchanges. Multiple sequential requests can reuse one connection, which the integration test checks from the origin's side. An earlier version also counted TCP opens through HTTPX's trace callback; nothing read those counters, so they were removed. [HTTPX trace extension](https://www.python-httpx.org/advanced/extensions/#trace)
 
 ## Health and recovery
 
