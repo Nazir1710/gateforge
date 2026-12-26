@@ -1,7 +1,8 @@
+import asyncio
 import itertools
 import os
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Query, Request, Response
 
 app = FastAPI()
 # Counts echo replies, so a repeated number shows the gateway answered from its cache.
@@ -30,3 +31,10 @@ async def flaky(response: Response):
     if instance == "a":
         response.status_code = 503
     return {"instance": instance}
+
+
+@app.get("/slow")
+async def slow(request: Request, response: Response, seconds: float = Query(3, gt=0, le=5)):
+    """Keep one upstream request active for the routing and half-open demos."""
+    await asyncio.sleep(seconds)
+    return await echo(request, response)

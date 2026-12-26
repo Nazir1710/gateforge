@@ -11,3 +11,4 @@ keys.json
 /monitoring/secrets/
 .pytest_cache/
 .coverage
+/.manual-testing/

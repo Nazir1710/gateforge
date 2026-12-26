@@ -53,14 +53,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit"
+          "unit": "percent",
+          "min": 0,
+          "max": 100
         },
         "overrides": []
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum(rate(gateforge_http_requests_total{status_class=\"5xx\"}[$__rate_interval])) or vector(0)) / clamp_min(sum(rate(gateforge_http_requests_total[$__rate_interval])), 1e-9)",
+          "expr": "100 * ((sum(rate(gateforge_http_requests_total{status_class=\"5xx\"}[$__rate_interval])) or vector(0)) / clamp_min(sum(rate(gateforge_http_requests_total[$__rate_interval])), 1e-9))",
           "legendFormat": "5xx share"
         }
       ]
@@ -147,17 +149,20 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit"
+          "unit": "percent",
+          "min": 0,
+          "max": 100
         },
         "overrides": []
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(gateforge_cache_requests_total{result=\"hit\"}[$__rate_interval])) / clamp_min(sum(rate(gateforge_cache_requests_total{result=~\"hit|miss\"}[$__rate_interval])), 1e-9)",
+          "expr": "100 * ((sum(rate(gateforge_cache_requests_total{result=\"hit\"}[$__rate_interval])) or vector(0)) / clamp_min(sum(rate(gateforge_cache_requests_total{result=~\"hit|miss\"}[$__rate_interval])), 1e-9))",
           "legendFormat": "Lookup hit ratio"
         }
-      ]
+      ],
+      "description": "Share of cache lookups that hit. The denominator includes hits and misses and excludes bypasses."
     },
     {
       "id": 6,
@@ -203,7 +208,10 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "min": 0,
+          "max": 1,
+          "decimals": 0
         },
         "overrides": []
       },
@@ -213,7 +221,8 @@
           "expr": "min by (service, upstream) (gateforge_upstream_healthy)",
           "legendFormat": "{{service}} / {{upstream}}"
         }
-      ]
+      ],
+      "description": "Per service and upstream ordinal, 1 means every reporting worker considers it healthy."
     },
     {
       "id": 8,
@@ -231,17 +240,21 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "min": 0,
+          "max": 1,
+          "decimals": 0
         },
         "overrides": []
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (service, upstream, state) (gateforge_circuit_state) > 0",
+          "expr": "max by (service, upstream, state) (gateforge_circuit_state)",
           "legendFormat": "{{service}} / {{upstream}} / {{state}}"
         }
-      ]
+      ],
+      "description": "Per service and upstream ordinal, 1 means at least one reporting worker is in this state. More than one state can be active across workers."
     }
   ]
 }

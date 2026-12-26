@@ -61,24 +61,33 @@ def main(secret_dir):
         def query(metric):
             return "/api/v1/query?" + urlencode({"query": metric})
 
-        def sampled():
+        def sampled(count):
             result = get_json(prometheus, query('gateforge_http_requests_total{service="catalog",status_class="2xx"}'))
-            return any(float(series["value"][1]) == 2 for series in result["data"]["result"])
+            return any(float(series["value"][1]) == count for series in result["data"]["result"])
 
-        until(sampled, timeout=20)
-        hit = get_json(prometheus, query('gateforge_cache_requests_total{service="catalog",result="hit"}'))
-        assert any(float(series["value"][1]) == 1 for series in hit["data"]["result"])
+        until(lambda: sampled(2), timeout=20)
+        # Prometheus needs a baseline for both counters before a rate can include new samples.
+        for expected in ("MISS", "HIT"):
+            status, headers = request(gateway, "/proxy/catalog/echo?round=2", reader)
+            assert status == 200 and headers.get("X-GateForge-Cache") == expected, (status, expected)
+        until(lambda: sampled(4), timeout=20)
         auth = {"Authorization": "Basic " + base64.b64encode(f"admin:{password}".encode()).decode()}
         dashboard = get_json(grafana, "/api/dashboards/uid/gateforge-overview", auth)
         assert len(dashboard["dashboard"]["panels"]) == 8
+        datasource = "/api/datasources/proxy/uid/gateforge-prometheus"
         for panel in dashboard["dashboard"]["panels"]:
             for target in panel.get("targets", []):
-                result = get_json(prometheus, query(target["expr"].replace("$__rate_interval", "1m")))
+                result = get_json(grafana, datasource + query(target["expr"].replace("$__rate_interval", "1m")), auth)
                 assert result["status"] == "success", panel["title"]
-        path = "/api/datasources/proxy/uid/gateforge-prometheus" + query('up{job="gateforge"}')
-        dataset = get_json(grafana, path, auth)
+                if panel["title"] in ("Error rate (5xx)", "Cache hit ratio"):
+                    defaults = panel["fieldConfig"]["defaults"]
+                    assert (defaults["unit"], defaults["min"], defaults["max"]) == ("percent", 0, 100)
+                if panel["title"] == "Cache hit ratio":
+                    values = [float(series["value"][1]) for series in result["data"]["result"]]
+                    assert len(values) == 1 and abs(values[0] - 50) < 0.1, values
+        dataset = get_json(grafana, datasource + query('up{job="gateforge"}'), auth)
         assert any(float(series["value"][1]) == 1 for series in dataset["data"]["result"])
-        print("Monitoring smoke passed: protected scrape, two catalog requests, one cache hit, and eight Grafana panels")
+        print("Monitoring smoke passed: protected scrape, eight Grafana panels, and 50% from two hits and two misses")
     finally:
         compose("down", "--volumes", "--remove-orphans", check=False)
 

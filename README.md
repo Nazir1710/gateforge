@@ -409,4 +409,6 @@ npm run build && npm run build:demo && npm run e2e
 npm run build:pages && npm run e2e:demo
 ```
 
+Use the [manual acceptance lab](docs/MANUAL_TESTING.md) to start both dashboards, monitoring, and two local gateways with reproducible fault and recovery scenarios.
+
 See the [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md), [roadmap and learning notes](docs/ROADMAP.md), and [changelog](CHANGELOG.md).

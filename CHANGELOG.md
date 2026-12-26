@@ -4,6 +4,9 @@
 
 ### Release readiness
 
+- Added a loopback-only Compose acceptance lab with repeatable routing, shared quota, cache isolation, failure and recovery, dashboard, and monitoring scenarios.
+- Fixed the Grafana cache-hit and 5xx percentage axes, kept upstream health and circuit-state series on a binary scale, and verified a 50% cache hit ratio through the provisioned datasource.
+- Extended the offline browser check to verify a cache MISS after invalidation under the GitHub Pages subpath.
 - Aligned gateway and dashboard release metadata and added a manual GitHub Pages workflow for the offline demo at `/gateforge/`.
 
 - Contained upstream documents on the dashboard origin in Vite development and preview. The playground now caps response previews while reading them.
