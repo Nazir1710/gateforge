@@ -1,14 +1,31 @@
-"""Load and validate trusted upstream configuration before serving requests."""
+"""Load and validate trusted configuration before serving requests."""
 
 import json
+import math
 import os
 import re
+from collections.abc import Collection
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import httpx
 
+from gateforge.auth import ALL_SERVICES, KeyRecord
+from gateforge.ratelimit import RateLimit
+
 DEFAULT_UPSTREAMS = '{"demo":"http://127.0.0.1:8001"}'
+DEFAULT_RATE_LIMIT = RateLimit(capacity=20, refill_rate=10)
+MAX_CAPACITY = 1_000_000
+MAX_REFILL_RATE = 1_000_000
+MAX_REFILL_SECONDS = 86_400
 SERVICE_NAME = re.compile(r"[a-zA-Z0-9_-]+")
+CLIENT_NAME = re.compile(r"[a-zA-Z0-9_.-]{1,64}")
+KEY_ID = re.compile(r"[0-9a-f]{16}")
+KEY_HASH = re.compile(r"sha256:([0-9a-f]{64})")
+REQUIRED_KEY_FIELDS = {"id", "client", "hash", "services"}
+KEY_FIELDS = REQUIRED_KEY_FIELDS | {"expires_at", "revoked"}
 AMBIGUOUS_PATH = re.compile(r"[\\%;\x00-\x1f\x7f]")
 HOST_NAME = re.compile(rb"[a-zA-Z0-9._-]+")
 
@@ -70,3 +87,164 @@ def load_routes(routes: dict[str, str] | None = None) -> dict[str, httpx.URL]:
         except ValueError as exc:
             raise ValueError(f"Invalid configuration for service {name!r}. {exc}") from None
     return upstreams
+
+
+def reject_duplicate_fields(pairs: list[tuple[str, object]]) -> dict:
+    # JSON keeps the last duplicate, which could silently undo "revoked": true.
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate field")
+    return result
+
+
+def parse_json(name: str, value: str) -> object:
+    try:
+        return json.loads(value, object_pairs_hook=reject_duplicate_fields)
+    except (ValueError, RecursionError):
+        # The parser's message could quote the input, so it is not included.
+        raise ValueError(f"{name} must be valid JSON without duplicate fields") from None
+
+
+def parse_expiry(value: object) -> float:
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is not None:
+            return parsed.timestamp()
+    raise ValueError
+
+
+def parse_key_record(record: object) -> KeyRecord:
+    """Validate one hashed key record. Errors name the field and never echo its value."""
+    if not isinstance(record, dict):
+        raise ValueError("must be an object")
+    # A misspelled field such as "revokd" must not be silently ignored.
+    if set(record) - KEY_FIELDS or REQUIRED_KEY_FIELDS - set(record):
+        raise ValueError(
+            "needs id, client, hash and services, and allows only expires_at and revoked besides"
+        )
+
+    key_id, client, key_hash, services = (record[name] for name in ("id", "client", "hash", "services"))
+    if not isinstance(key_id, str) or not KEY_ID.fullmatch(key_id):
+        raise ValueError("has an invalid id (16 lowercase hex characters)")
+    if not isinstance(client, str) or not CLIENT_NAME.fullmatch(client):
+        raise ValueError("has an invalid client (1-64 letters, digits, '_', '.' or '-')")
+    matched = KEY_HASH.fullmatch(key_hash) if isinstance(key_hash, str) else None
+    if matched is None:
+        raise ValueError("has an invalid hash (sha256:<64 hex characters>)")
+    if not isinstance(services, list) or not all(
+        isinstance(name, str) and (name == ALL_SERVICES or SERVICE_NAME.fullmatch(name))
+        for name in services
+    ):
+        raise ValueError("has invalid services (a list of service names or '*')")
+
+    expires_at = record.get("expires_at")
+    if expires_at is not None:
+        try:
+            expires_at = parse_expiry(expires_at)
+        except (ValueError, OverflowError):
+            raise ValueError("has an invalid expires_at (ISO 8601 with a time zone)") from None
+    revoked = record.get("revoked", False)
+    if not isinstance(revoked, bool):
+        raise ValueError("has an invalid revoked flag (true or false)")
+
+    return KeyRecord(key_id, client, bytes.fromhex(matched[1]), frozenset(services), expires_at, revoked)
+
+
+def load_api_keys(records: list[dict] | None = None) -> list[KeyRecord]:
+    """Read hashed key records. With none configured, every proxy request is rejected."""
+    if records is None:
+        inline = os.getenv("GATEFORGE_API_KEYS")
+        path = os.getenv("GATEFORGE_API_KEYS_FILE")
+        if inline and path:
+            raise ValueError("Set only one of GATEFORGE_API_KEYS and GATEFORGE_API_KEYS_FILE")
+        if path:
+            try:
+                inline = Path(path).read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                raise ValueError("GATEFORGE_API_KEYS_FILE cannot be read") from None
+            records = parse_json("GATEFORGE_API_KEYS_FILE", inline)
+        else:
+            records = parse_json("GATEFORGE_API_KEYS", inline or "[]")
+    if not isinstance(records, list):
+        raise ValueError("API keys must be a JSON array of records")
+
+    parsed: dict[str, KeyRecord] = {}
+    for index, record in enumerate(records):
+        try:
+            key = parse_key_record(record)
+        except ValueError as exc:
+            raise ValueError(f"API key record {index} {exc}") from None
+        if key.key_id in parsed:
+            raise ValueError(f"API key record {index} repeats an id")
+        parsed[key.key_id] = key
+    return list(parsed.values())
+
+
+def make_rate_limit(capacity: object, refill_rate: object) -> RateLimit:
+    if type(capacity) is not int or not 1 <= capacity <= MAX_CAPACITY:
+        raise ValueError(f"Rate limit capacity must be an integer from 1 to {MAX_CAPACITY}")
+    if (
+        type(refill_rate) not in (int, float)
+        or not math.isfinite(refill_rate)
+        or not 0 < refill_rate <= MAX_REFILL_RATE
+        or capacity / refill_rate > MAX_REFILL_SECONDS
+    ):
+        raise ValueError(
+            "Rate limit refill_rate must be positive tokens per second and refill "
+            "an empty bucket within a day"
+        )
+    return RateLimit(capacity, float(refill_rate))
+
+
+def load_rate_limit() -> RateLimit:
+    capacity = os.getenv("GATEFORGE_RATE_LIMIT_CAPACITY", str(DEFAULT_RATE_LIMIT.capacity))
+    refill_rate = os.getenv("GATEFORGE_RATE_LIMIT_REFILL_RATE", str(DEFAULT_RATE_LIMIT.refill_rate))
+    try:
+        return make_rate_limit(int(capacity), float(refill_rate))
+    except ValueError as exc:
+        raise ValueError(f"Invalid default rate limit. {exc}") from None
+
+
+def load_service_rate_limits(
+    services: Collection[str], limits: dict[str, dict] | None = None,
+) -> dict[str, RateLimit]:
+    name = "GATEFORGE_SERVICE_RATE_LIMITS"
+    if limits is None:
+        limits = parse_json(name, os.getenv(name) or "{}")
+    if not isinstance(limits, dict):
+        raise ValueError(f"{name} must be a JSON object")
+
+    parsed = {}
+    for service, limit in limits.items():
+        # A typo here would leave a service without its intended limit.
+        if service not in services:
+            raise ValueError(f"{name} names a service that is not in the upstream configuration")
+        if not isinstance(limit, dict) or set(limit) != {"capacity", "refill_rate"}:
+            raise ValueError(f"{name} entries need exactly capacity and refill_rate")
+        parsed[service] = make_rate_limit(limit["capacity"], limit["refill_rate"])
+    return parsed
+
+
+@dataclass(frozen=True)
+class StoreSettings:
+    backend: str = "memory"
+    redis_url: str | None = field(default=None, repr=False)  # May contain a password.
+
+
+def load_store_settings() -> StoreSettings:
+    backend = os.getenv("GATEFORGE_RATE_LIMIT_BACKEND", "memory")
+    if backend == "memory":
+        return StoreSettings()
+    if backend != "redis":
+        raise ValueError("GATEFORGE_RATE_LIMIT_BACKEND must be 'memory' or 'redis'")
+
+    error = "GATEFORGE_REDIS_URL must be a redis://, rediss:// or unix:// URL"
+    url = os.getenv("GATEFORGE_REDIS_URL", "")
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # Raises for a malformed port.
+    except ValueError:
+        raise ValueError(error) from None
+    if parts.scheme not in {"redis", "rediss", "unix"} or not (parts.hostname or parts.path):
+        raise ValueError(error)
+    return StoreSettings("redis", url)

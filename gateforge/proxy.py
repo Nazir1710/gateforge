@@ -6,9 +6,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException, Request, Response
-from fastapi.routing import APIRoute
 from starlette.requests import ClientDisconnect
-from starlette.types import Receive, Scope, Send
 
 from gateforge.config import is_safe_relative_path
 
@@ -26,20 +24,9 @@ HOP_HEADERS = {
 CLIENT_HEADERS_TO_REPLACE = {
     b"accept-encoding", b"content-length", b"expect", b"forwarded", b"host",
     b"x-real-ip", b"x-original-url", b"x-original-uri", b"x-rewrite-url",
+    # The gateway credential stops here and is never disclosed to an upstream.
+    b"x-api-key",
 }
-
-
-class ProxyRoute(APIRoute):
-    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["method"] not in METHODS:
-            raise HTTPException(405, "Method Not Allowed", headers={"Allow": ", ".join(METHODS)})
-
-        slots = scope["app"].state.proxy_slots
-        if slots.locked():
-            raise HTTPException(503, "Gateway busy")
-        # An available semaphore acquires without yielding. Hold it through response sending.
-        async with slots:
-            await super().handle(scope, receive, send)
 
 
 def create_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
