@@ -274,7 +274,7 @@ A **response** is stored only if it is a `200` that fits the size limit, has a w
 
 It is kept for the shortest of `ttl` and the upstream's `s-maxage`, `max-age`, or `Expires`, minus its `Age`. **A response with no freshness headers is kept for `ttl`**, so enable caching only for services where that is safe, and have the upstream mark personal responses `private` or `no-store`.
 
-The cache key covers the service, its instance list, the client (in `client` scope), the method, path, query string, and every header forwarded upstream. Any forwarded header named by `Vary` is therefore already part of the key. GateForge consumes `X-Request-ID` locally, keeping it outside upstream requests and cache keys.
+The cache key covers the service, its instance list and cache policy, the client (in `client` scope), the method, path, query string, and every header forwarded upstream. Any forwarded header named by `Vary` is therefore already part of the key. GateForge consumes `X-Request-ID` locally, keeping it outside upstream requests and cache keys.
 
 #### Request directives
 
@@ -303,7 +303,19 @@ Identical misses in one worker are coalesced: one asks the upstream and the othe
 - An administrator can drop a service's entries, as below.
 - Writes that bypass the gateway are not seen. The `ttl` bounds how stale an entry can be.
 
-### Cache administration
+### Changing cache policy on several replicas
+
+Configuration is read at startup. Replicas with different policies for one service **are not a supported configuration**: each still applies its own rules to its own callers, so a replica on the old policy keeps caching what the new one would refuse.
+
+What the gateway guarantees during an overlap is narrow. A change to a service's instances, `ttl`, `scope`, `max_entry_bytes` or `credential_headers` changes its keys, so neither side reads the other's entries. Writes and invalidation still reach both.
+
+To change a policy safely:
+
+1. Stop routing to the old replicas, or stop them, before the new ones serve. If an old replica must never cache again, for example after adding a missing credential header, do not overlap at all.
+2. Start the new configuration everywhere.
+3. With the `redis` backend, `DELETE /admin/cache/{service}` once. Entries under the old keys are unreachable and expire by their TTL.
+
+Turning caching off and on again reuses the same keys, and writes made while it was off are not seen. Invalidate the service after turning it back on. The `memory` backend starts empty with each process. Upgrading from a build without policy in the key starts with a cold cache.
 
 ```bash
 python -m gateforge.keygen --client ops --admin

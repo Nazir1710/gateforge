@@ -84,7 +84,7 @@ Each backend holds a `CircuitBreaker` beside its health flag. They are independe
 
 ## Caching
 
-`forward()` implements cache-aside. `cache_policy` decides eligibility and lifetime; `ResponseCache` coordinates a `CacheStore`; the upstream is asked only on a miss. The key hashes exactly what would be forwarded, plus the service's instance list and, in `client` scope, the client name.
+`forward()` implements cache-aside. `cache_policy` decides eligibility and lifetime; `ResponseCache` coordinates a `CacheStore`; the upstream is asked only on a miss. The key hashes exactly what would be forwarded, plus the service's instance list and cache policy and, in `client` scope, the client name.
 
 Each service has a random generation token. A write invalidates by replacing the token. A Redis fill checks the current generation and writes its entry in one Lua script, so a pre-invalidation fill cannot replace an entry in the new generation. Eviction of a generation key creates a new token and makes prior entries miss.
 
