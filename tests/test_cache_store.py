@@ -80,10 +80,11 @@ class RedisCacheTests(CacheContract, RedisFixture):
         self.assertEqual((await cache.lookup("demo", "k"))[1].body, b"\xff\x00")
 
     async def test_entries_expire_at_their_ttl(self):
-        await self.store_one(ttl=0.15)
+        await self.store_one(ttl=0.5)
         self.assertIsNotNone(await self.get())
-        await asyncio.sleep(0.25)
-        self.assertIsNone(await self.get())
+        async with asyncio.timeout(3):
+            while await self.get() is not None:  # Redis expires it by its own clock.
+                await asyncio.sleep(0.02)
 
     async def test_replicas_share_entries_and_invalidation(self):
         other = self.new_cache()
