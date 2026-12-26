@@ -6,8 +6,8 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import Message, Receive, Scope, Send
 
 from gateforge.auth import KEY_HEADER
+from gateforge.metrics import METHODS
 from gateforge.observability import classify, context, metric
-from gateforge.proxy import METHODS
 from gateforge.ratelimit import Decision, StoreUnavailable
 from gateforge.state import GatewayState
 

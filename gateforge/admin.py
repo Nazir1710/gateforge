@@ -6,6 +6,9 @@ from fastapi.security import APIKeyHeader
 from gateforge.auth import KEY_HEADER, Principal
 from gateforge.observability import classify, metric
 
+# The checks read the raw headers themselves. This declares the header in OpenAPI and /docs.
+api_key_scheme = APIKeyHeader(name=KEY_HEADER, auto_error=False)
+
 
 def authenticate(request: Request, surface: str) -> Principal:
     principal = request.app.state.authenticator.authenticate(request.headers.getlist(KEY_HEADER))
@@ -17,7 +20,7 @@ def authenticate(request: Request, surface: str) -> Principal:
 
 
 def require_admin(request: Request,
-                  _: str | None = Security(APIKeyHeader(name=KEY_HEADER, auto_error=False))) -> None:
+                  _: str | None = Security(api_key_scheme)) -> None:
     principal = authenticate(request, "admin")
     # Access to every service ("*") does not imply this.
     if not principal.admin:
@@ -27,7 +30,7 @@ def require_admin(request: Request,
 
 
 def require_metrics(request: Request,
-                    _: str | None = Security(APIKeyHeader(name=KEY_HEADER, auto_error=False))) -> None:
+                    _: str | None = Security(api_key_scheme)) -> None:
     principal = authenticate(request, "metrics")
     if not (principal.admin or principal.metrics):
         metric(request.scope, "auth_failures_total", "metrics", "forbidden")
