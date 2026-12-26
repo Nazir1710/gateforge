@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 # Enforcement lives in ProxyRoute. This declares the header in OpenAPI and /docs.
 api_key_scheme = APIKeyHeader(name=KEY_HEADER, auto_error=False)
-ACCESS_RESPONSES = {
+ACCESS_RESPONSES: dict[int | str, dict[str, Any]] = {
     401: {"description": "Missing, invalid, expired or revoked API key"},
     403: {"description": "The key may not call this service"},
     429: {"description": "Rate limit exceeded; see Retry-After"},

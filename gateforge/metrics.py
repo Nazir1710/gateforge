@@ -2,7 +2,13 @@
 
 from bisect import bisect_left
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # Both modules import this one indirectly.
+    from gateforge.balancing import BackendPool
+    from gateforge.cache import CacheStats
 
 METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 30)
@@ -61,9 +67,9 @@ class WorkerMetrics:
                           for service, count in instances.items()}
         self.started = 0
         self.active = 0
-        self.responses = Counter()
-        self.durations = defaultdict(Histogram)
-        self.events = {name: Counter() for name in EVENTS}
+        self.responses: Counter[tuple[str, str, str]] = Counter()
+        self.durations: defaultdict[str, Histogram] = defaultdict(Histogram)
+        self.events: dict[str, Counter[tuple[str, ...]]] = {name: Counter() for name in EVENTS}
 
     def start_request(self) -> bool:
         self.started += 1
@@ -100,7 +106,7 @@ class WorkerMetrics:
                             if outcome == result and (service is None or service == name))
                 for result in ("allowed", "rejected", "unavailable")}
 
-    def render(self, pools, cache_stats) -> str:
+    def render(self, pools: Mapping[str, "BackendPool"], cache_stats: Mapping[str, "CacheStats"]) -> str:
         lines: list[str] = []
 
         def family(name, kind, help_text):

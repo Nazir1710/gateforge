@@ -15,6 +15,7 @@ from gateforge.health import probe_delay
 from gateforge.main import create_app
 from gateforge.memory_store import MemoryStore
 from gateforge.ratelimit import RateLimit
+from gateforge.state import GatewayState
 
 PROXY = "/proxy/demo/item"
 ANALYTICS = "/admin/analytics"
@@ -53,6 +54,11 @@ class ObservabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("version=0.0.4", response.headers["content-type"])
         return response.text
+
+    async def test_started_application_provides_everything_handlers_read(self):
+        app, _ = await self.start()
+        for name in GatewayState.__annotations__:
+            self.assertTrue(hasattr(app.state, name), name)
 
     async def test_counters_histograms_cache_and_access_events(self):
         _, client = await self.start({"demo": {"instances": ["http://private-origin.test"],

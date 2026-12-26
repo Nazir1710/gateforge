@@ -9,6 +9,7 @@ from gateforge.auth import KEY_HEADER
 from gateforge.observability import classify, context, metric
 from gateforge.proxy import METHODS
 from gateforge.ratelimit import Decision, StoreUnavailable
+from gateforge.state import GatewayState
 
 
 def with_rate_limit_headers(send: Send, decision: Decision) -> Send:
@@ -35,7 +36,7 @@ class ProxyRoute(APIRoute):
         if scope["method"] not in METHODS:
             raise HTTPException(405, "Method Not Allowed", headers={"Allow": ", ".join(METHODS)})
 
-        state = scope["app"].state
+        state: GatewayState = scope["app"].state
         principal = state.authenticator.authenticate(Headers(scope=scope).getlist(KEY_HEADER))
         if principal is None:
             metric(scope, "auth_failures_total", "proxy", "invalid_key")

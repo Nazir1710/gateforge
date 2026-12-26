@@ -10,7 +10,10 @@ from pydantic import BaseModel
 
 from gateforge import __version__
 from gateforge.admin import require_admin, require_metrics
+from gateforge.balancing import StrategyName
 from gateforge.cache import CacheStats
+from gateforge.circuit import CircuitState
+from gateforge.state import GatewayState
 
 
 class WorkerSnapshot(BaseModel):
@@ -18,10 +21,14 @@ class WorkerSnapshot(BaseModel):
     scope: Literal["worker"] = "worker"
 
 
+ReadyReason = Literal["ready", "starting", "no_services", "no_proxy_keys", "no_routable_service",
+                      "rate_limiter_unavailable"]
+
+
 class Health(WorkerSnapshot):
     live: bool
     ready: bool
-    reason: Literal["ready", "starting", "no_services", "no_proxy_keys", "no_routable_service", "rate_limiter_unavailable"]
+    reason: ReadyReason
     version: str
     uptime_seconds: float
 
@@ -51,7 +58,7 @@ class BackendSnapshot(BaseModel):
     id: str
     healthy: bool
     routable: bool
-    circuit: Literal["disabled", "closed", "open", "half_open"]
+    circuit: CircuitState
     active_requests: int
     request_attempts: int
     request_failures: int
@@ -59,7 +66,7 @@ class BackendSnapshot(BaseModel):
 
 class ServiceSnapshot(WorkerSnapshot):
     service: str
-    strategy: Literal["round_robin", "weighted_round_robin", "least_active"]
+    strategy: StrategyName
     requests: Traffic
     rate_limit: Quotas
     cache: Cache | None
@@ -91,10 +98,10 @@ router = APIRouter(prefix="/admin/analytics", tags=["analytics"],
 metrics_router = APIRouter(tags=["metrics"])
 
 
-async def health_snapshot(state) -> Health:
+async def health_snapshot(state: GatewayState) -> Health:
     started_at = state.started_at
     live = started_at is not None
-    ready_reason = "ready"
+    ready_reason: ReadyReason = "ready"
     if not live:
         ready_reason = "starting"
     elif not state.upstreams:
@@ -116,7 +123,7 @@ async def health_snapshot(state) -> Health:
             if not reachable:
                 ready_reason = "rate_limiter_unavailable"
     return Health(live=live, ready=ready_reason == "ready", reason=ready_reason, version=__version__,
-                  uptime_seconds=round(max(0, time.monotonic() - started_at), 3) if live else 0)
+                  uptime_seconds=0 if started_at is None else round(max(0, time.monotonic() - started_at), 3))
 
 
 @router.get("/health", response_model=Health, responses={503: {"model": Health}})
@@ -129,7 +136,7 @@ async def health(request: Request, response: Response):
 
 @router.get("/overview", response_model=Overview)
 async def overview(request: Request):
-    state = request.app.state
+    state: GatewayState = request.app.state
     health = await health_snapshot(state)
     pools = state.backend_pools
     all_backends = [item for pool in pools.values() for item in pool.backends]
@@ -138,16 +145,19 @@ async def overview(request: Request):
                     routable_service_count=sum(pool.has_available_backend() for pool in pools.values()),
                     upstream_count=len(all_backends), healthy_upstream_count=sum(item.healthy for item in all_backends),
                     active_requests=state.metrics.active, incoming_requests=state.metrics.started,
-                    requests=state.metrics.request_snapshot(), rate_limit=state.metrics.rate_snapshot(),
-                    cache={field: sum(getattr(stats, field) for stats in caches) for field in asdict(CacheStats())})
+                    requests=Traffic(**state.metrics.request_snapshot()),
+                    rate_limit=Quotas(**state.metrics.rate_snapshot()),
+                    cache=Cache(**{field: sum(getattr(stats, field) for stats in caches)
+                                   for field in asdict(CacheStats())}))
 
 
-def service_snapshot(state, service: str) -> ServiceSnapshot:
+def service_snapshot(state: GatewayState, service: str) -> ServiceSnapshot:
     config = state.upstreams[service]
     cache = state.cache.stats.get(service)
     failures = state.metrics.events["upstream_requests_total"]
-    return ServiceSnapshot(service=service, strategy=config.strategy, requests=state.metrics.request_snapshot(service),
-                           rate_limit=state.metrics.rate_snapshot(service), cache=None if cache is None else asdict(cache),
+    return ServiceSnapshot(service=service, strategy=config.strategy, requests=Traffic(**state.metrics.request_snapshot(service)),
+                           rate_limit=Quotas(**state.metrics.rate_snapshot(service)),
+                           cache=None if cache is None else Cache(**asdict(cache)),
                            upstreams=[BackendSnapshot(
                                id=backend.identifier, healthy=backend.healthy,
                                routable=backend.healthy and backend.breaker.available(), circuit=backend.circuit_state,
@@ -158,13 +168,13 @@ def service_snapshot(state, service: str) -> ServiceSnapshot:
 
 @router.get("/services", response_model=Services)
 async def services(request: Request):
-    state = request.app.state
+    state: GatewayState = request.app.state
     return Services(services=[service_snapshot(state, name) for name in sorted(state.backend_pools)])
 
 
 @router.get("/services/{service}", response_model=ServiceSnapshot)
 async def service(request: Request, service: str):
-    state = request.app.state
+    state: GatewayState = request.app.state
     if service not in state.backend_pools:
         raise HTTPException(404, "Unknown service")
     return service_snapshot(state, service)
@@ -172,7 +182,7 @@ async def service(request: Request, service: str):
 
 @metrics_router.get("/metrics", dependencies=[Depends(require_metrics)], response_class=Response)
 async def metrics(request: Request):
-    state = request.app.state
+    state: GatewayState = request.app.state
     try:
         content = state.metrics.render(state.backend_pools, state.cache.stats)
     except Exception:
