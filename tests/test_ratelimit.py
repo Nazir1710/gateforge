@@ -9,6 +9,7 @@ from gateforge.config import (
 )
 from gateforge.memory_store import SWEEP_INTERVAL, MemoryStore
 from gateforge.ratelimit import Bucket, RateLimit, RateLimiter
+from gateforge.main import create_app
 
 
 class MemoryStoreTests(StoreContract, unittest.IsolatedAsyncioTestCase):
@@ -86,6 +87,9 @@ class RateLimitConfigTests(unittest.TestCase):
             with self.subTest(capacity=capacity, rate=rate), patch.dict(os.environ, env):
                 with self.assertRaisesRegex(ValueError, "Invalid default rate limit"):
                     load_rate_limit()
+        for limit in (RateLimit(0, 1), RateLimit(1, float("nan"))):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                create_app(rate_limit=limit)
 
     def test_invalid_service_limits_fail(self):
         for limits in (
@@ -104,7 +108,9 @@ class RateLimitConfigTests(unittest.TestCase):
             settings = load_store_settings()
             self.assertEqual(settings.backend, "redis")
             self.assertNotIn("example-password", repr(settings))
-        for url in ("", "http://cache.test", "redis://", "redis://:example-password@cache.test:port"):
+        for url in ("", "http://cache.test", "redis://", "redis:///0", "redis://cache.test:0",
+                    "redis://cache.test/0#fragment", "unix://cache.test/path",
+                    "redis://:example-password@cache.test:port"):
             with self.subTest(url=url), patch.dict(os.environ, {**env, "GATEFORGE_REDIS_URL": url}):
                 with self.assertRaisesRegex(ValueError, "GATEFORGE_REDIS_URL") as error:
                     load_store_settings()

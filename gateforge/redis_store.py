@@ -2,9 +2,11 @@
 
 import asyncio
 import logging
+import math
 from collections.abc import Callable, Sequence
 
 from redis.asyncio import BlockingConnectionPool, Redis
+from redis.asyncio.connection import parse_url
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
@@ -37,6 +39,12 @@ for i, key in ipairs(KEYS) do
   local saved = redis.call('HMGET', key, 'tokens', 'updated_at')
   local tokens = tonumber(saved[1]) or capacity
   local updated_at = tonumber(saved[2]) or now
+  if saved[1] or saved[2] then
+    if not tonumber(saved[1]) or not tonumber(saved[2]) or
+       not (tokens >= 0 and tokens <= 1000000 and math.abs(updated_at) <= 9007199254740991) then
+      return redis.error_reply('Invalid rate limit state')
+    end
+  end
   tokens = math.min(capacity, tokens + math.max(0, now - updated_at) * rate / 1000000)
   if tokens < 1 - epsilon then
     allowed = 0
@@ -45,17 +53,27 @@ for i, key in ipairs(KEYS) do
 end
 
 local reply = {allowed}
+local writes = {}
 for i, key in ipairs(KEYS) do
   local tokens, updated_at, capacity, rate = unpack(states[i])
   if allowed == 1 then
     tokens = math.max(0, tokens - 1)
-    redis.call('HSET', key, 'tokens', string.format('%.17g', tokens),
-               'updated_at', string.format('%.0f', updated_at))
-    -- Expire once the bucket would be full again, plus a second of margin.
-    redis.call('PEXPIRE', key, math.ceil((capacity - tokens) / rate * 1000) + 1000)
+    local fields = {key, 'tokens', string.format('%.17g', tokens),
+                    'updated_at', string.format('%.0f', updated_at)}
+    -- Include any time until the stored clock catches up after a backward step.
+    local ttl = math.ceil((capacity - tokens) / rate * 1000 + (updated_at - now) / 1000) + 1000
+    -- Lua isolates commands but cannot roll back a write if a later command is denied.
+    if not redis.acl_check_cmd('HSET', unpack(fields)) or not redis.acl_check_cmd('PEXPIRE', key, ttl) then
+      return redis.error_reply('Rate limit write forbidden')
+    end
+    writes[i] = {fields, ttl}
   end
   -- Redis truncates Lua numbers to integers, so fractions travel as strings.
   reply[i + 1] = string.format('%.17g', tokens)
+end
+for i, write in ipairs(writes) do
+  redis.call('HSET', unpack(write[1]))
+  redis.call('PEXPIRE', KEYS[i], write[2])
 end
 return reply
 """
@@ -67,10 +85,15 @@ class RedisStore:
         """``clock`` replaces the Redis server clock and exists for deterministic tests."""
         # No automatic retries: replaying a script whose reply was lost would charge twice.
         # A blocking pool queues a burst for a free connection instead of failing it.
-        self._redis = Redis.from_pool(BlockingConnectionPool.from_url(
-            url, socket_timeout=timeout, socket_connect_timeout=timeout,
-            retry=Retry(NoBackoff(), 0), max_connections=max_connections, timeout=timeout,
-        ))
+        try:
+            options = parse_url(url)
+            # URL options ordinarily win over keyword arguments in from_url().
+            options.update(socket_timeout=timeout, socket_connect_timeout=timeout,
+                           retry=Retry(NoBackoff(), 0), retry_on_error=[], retry_on_timeout=False,
+                           max_connections=max_connections, timeout=timeout)
+            self._redis = Redis.from_pool(BlockingConnectionPool(**options))
+        except (ValueError, TypeError):
+            raise ValueError("Invalid Redis connection configuration") from None
         self._script = self._redis.register_script(CONSUME_SCRIPT)
         self._prefix = prefix
         self._timeout = timeout
@@ -84,11 +107,18 @@ class RedisStore:
             # Bounds the whole operation: pool wait, connecting and reloading the script.
             async with asyncio.timeout(self._timeout):
                 reply = await self._script(keys=[self._prefix + b.key for b in buckets], args=args)
-        except (RedisError, OSError, TimeoutError) as exc:
+            if (not isinstance(reply, (list, tuple)) or len(reply) != len(buckets) + 1
+                    or type(reply[0]) is not int or reply[0] not in (0, 1)):
+                raise ValueError("Invalid rate limit reply")
+            tokens = tuple(float(value) for value in reply[1:])
+            if any(not math.isfinite(value) or not 0 <= value <= bucket.limit.capacity
+                   for bucket, value in zip(buckets, tokens, strict=True)):
+                raise ValueError("Invalid rate limit token count")
+        except (RedisError, OSError, TimeoutError, ValueError, TypeError, OverflowError) as exc:
             # Exception text can contain connection details, so log only its type.
             logger.warning("Rate limit store unavailable (%s)", type(exc).__name__)
             raise StoreUnavailable from exc
-        return Consumption(bool(reply[0]), tuple(float(value) for value in reply[1:]))
+        return Consumption(bool(reply[0]), tokens)
 
     async def aclose(self) -> None:
         await self._redis.aclose()

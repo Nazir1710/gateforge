@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Phase 3 · upstream resilience
+
+- Added service pools with round robin, smooth weighted round robin, and least active requests. Existing URL-string routes still work.
+- Added per-worker request and TCP connection tracking, active probes, passive failure detection, configurable health thresholds, and `503` when a service has no healthy instance.
+- Added one failover attempt for empty-body safe methods after connection establishment fails. Authorization, quota, and the total upstream deadline apply to the incoming request.
+- Give the downstream server ownership of `Date` and `Server` while preserving repeated end-to-end fields such as `Set-Cookie`.
+- Hardened Phase 2 Redis response validation, connection options, corrupt state handling, TTL after clock rollback, and write-permission checks before charging buckets. Redis 7 is required. Invalid explicit key expiry and quota configuration now fail at startup.
+- Added multiple Compose upstreams, a two-gateway Redis and recovery smoke test, and strategy, failover, and health lifecycle tests.
+
 ### Phase 2: access policies
 
 Breaking:

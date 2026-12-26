@@ -1,6 +1,6 @@
 # GateForge
 
-GateForge is a Python 3.11+ API gateway built with FastAPI, Uvicorn, and async HTTPX. It reverse-proxies to operator-configured upstreams, authenticates callers with API keys, restricts each key to named services, and applies per-client token-bucket rate limits held in memory or in Redis. It is intended for local development and trusted networks; TLS termination, ingress limits, and a deployment review are still to come.
+GateForge is a Python 3.11+ API gateway built with FastAPI, Uvicorn, and async HTTPX. It authenticates and meters requests, then routes them to a healthy instance of an operator-configured service. It supports per-client token buckets in memory or Redis, three load-balancing strategies, and bounded failover. It is intended for local development and trusted networks. TLS termination, ingress limits, and deployment review are still to come.
 
 ## Quick start
 
@@ -40,7 +40,7 @@ OpenAPI is available at [the local `/docs` endpoint](http://127.0.0.1:8000/docs)
 
 ### Docker Compose
 
-Compose runs the gateway, the sample upstream, and Redis. Create `.env` from the example, generate a key inside the image, and paste its record into `GATEFORGE_API_KEYS`.
+Compose runs the gateway, two sample upstreams, and Redis. Create `.env` from the example, generate a key inside the image, and paste its record into `GATEFORGE_API_KEYS`.
 
 ```bash
 cp .env.example .env
@@ -50,7 +50,7 @@ docker compose run --rm --no-deps gateway python -m gateforge.keygen --client de
 docker compose up --wait
 ```
 
-The gateway is published on `127.0.0.1:8000`. Redis is reachable only on the Compose network and keeps no data on disk.
+The gateway is published on `127.0.0.1:8000`. Redis and the demo upstreams stay on the Compose network. Redis keeps no data on disk. Send successive authenticated requests to `/proxy/demo/echo` and inspect `X-Demo-Instance` for `a` and `b`. `docker compose stop upstream` removes `a` from routing as health checks observe the failure. `docker compose start upstream` restores it after recovery checks pass.
 
 ## Authentication and authorization
 
@@ -69,7 +69,7 @@ Configure records with `GATEFORGE_API_KEYS` (inline JSON) or `GATEFORGE_API_KEYS
 | `expires_at` | no | ISO 8601 with a time zone, such as `2027-06-30T00:00:00Z` |
 | `revoked` | no | `true` rejects the key |
 
-Unknown or duplicated fields, duplicate ids, and malformed values stop startup. Expiry is checked on every request. **Records are read at startup**, so adding or revoking a key takes effect when every gateway process has restarted. To rotate, add a second key for the same client, move callers to it, then revoke the old one.
+Unknown or duplicated fields, duplicate ids, and malformed values stop startup. Omit `expires_at` for keys without an expiry. Expiry is checked on every request. **Records are read at startup**, so adding or revoking a key takes effect when every gateway process has restarted. To rotate, add a second key for the same client, move callers to it, then revoke the old one.
 
 ## Rate limiting
 
@@ -100,7 +100,7 @@ Responses that pass or fail the limiter carry these headers, describing the buck
 
 `memory` needs no services, but each worker process and replica keeps its own buckets, so N processes allow roughly N times the limit, and a restart refills everything.
 
-`redis` shares buckets between processes. Install it with `python -m pip install -e '.[redis]'` and set `GATEFORGE_RATE_LIMIT_BACKEND=redis` and `GATEFORGE_REDIS_URL`. A Lua script checks and updates all of a request's buckets atomically using the Redis server clock. Idle keys expire once their bucket would be full.
+`redis` shares buckets between processes. Use Redis 7 or newer, install the driver with `python -m pip install -e '.[redis]'`, and set `GATEFORGE_RATE_LIMIT_BACKEND=redis` and `GATEFORGE_REDIS_URL`. A Lua script checks all of a request's buckets, checks write permissions before charging any of them, and updates them under one Redis execution using the server clock. Idle keys expire once their bucket would be full. The gateway's connection timeouts and retry policy take precedence over Redis URL options.
 
 **If Redis cannot answer, the gateway fails closed** with `503` and `Retry-After: 1`, and forwards nothing. This covers refused connections, a 0.5-second timeout, and command errors such as out of memory. It does not retry, since a lost reply could mean the token was already taken. `/health` reports gateway liveness only and stays `200`.
 
@@ -108,15 +108,43 @@ Run Redis with `maxmemory-policy noeviction`: an evicted bucket comes back full.
 
 ## Routing and configuration
 
-`/proxy/{service}/{path}` supports `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS`. GateForge looks up the service in `GATEFORGE_UPSTREAMS`, appends the requested path to the configured base path, and forwards the query, body, and end-to-end headers. It relays the upstream status and response headers after filtering connection-specific fields. The default mapping points `demo` at `http://127.0.0.1:8001`.
+`/proxy/{service}/{path}` supports `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS`. GateForge looks up the logical service in `GATEFORGE_UPSTREAMS`, selects an instance, and appends the request path to its base path. It forwards the query, body, and end-to-end headers. The default mapping still points `demo` at `http://127.0.0.1:8001`.
 
 ```bash
 export GATEFORGE_UPSTREAMS='{"demo":"http://127.0.0.1:8001","catalog":"https://catalog.example/v1"}'
 ```
 
-Use a trusted operator-controlled JSON object. Keys may contain ASCII letters, digits, underscores, and hyphens. Base URLs accept HTTP or HTTPS and an optional port and path. Credentials, queries, fragments, and ambiguous base paths are rejected during app construction. `{}` disables upstream routing. Decoded proxy paths reject dot segments, backslashes, percent signs, semicolons, control characters, and a leading slash within the forwarded suffix. Clients may receive upstream redirects. GateForge itself only connects to configured destinations and ignores ambient HTTP proxy variables.
+Service objects can appear alongside URL strings. For example, this pool gives `127.0.0.1:8001` twice the share of `127.0.0.1:8002` while both are healthy.
 
-The shared client pools connections and relays caller cookies and upstream `Set-Cookie` headers without storing upstream cookies between requests. GateForge strips `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, and common URL rewrite headers supplied by clients. Upstream services should apply their own authorization and trust policies to forwarded application headers.
+```json
+{
+  "demo": {
+    "strategy": "weighted_round_robin",
+    "instances": [
+      {"url": "http://127.0.0.1:8001", "weight": 2},
+      "http://127.0.0.1:8002"
+    ],
+    "health_check": {"path": "/health", "interval": 5, "timeout": 1,
+                     "failure_threshold": 2, "recovery_threshold": 2}
+  }
+}
+```
+
+| Strategy | Behavior |
+| --- | --- |
+| `round_robin` | Cycle through healthy instances in configured order. Default. |
+| `weighted_round_robin` | Use smooth weighted round robin. Integer weights range from 1 to 1000 and default to 1. |
+| `least_active` | Pick the instance with the fewest active upstream requests. Rotate ties. |
+
+Use a trusted operator-controlled JSON object. Service names may contain ASCII letters, digits, underscores, and hyphens. Base URLs accept HTTP or HTTPS and an optional port and path. Credentials, queries, fragments, and ambiguous base paths are rejected during app construction. `{}` disables upstream routing. Decoded proxy paths reject dot segments, backslashes, percent signs, semicolons, control characters, and a leading slash within the forwarded suffix. Clients may receive upstream redirects. GateForge uses configured destinations and ignores ambient HTTP proxy variables.
+
+The shared client pools connections and relays caller cookies and repeated upstream `Set-Cookie` headers without storing cookies between requests. GateForge strips `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, and common URL rewrite headers supplied by clients. The downstream HTTP server supplies `Date` and `Server`. Upstream services should apply their own authorization and trust policies to forwarded application headers.
+
+### Health and failover
+
+Service objects probe `GET /health` by default, relative to each instance's base path. Customize `health_check.path`, `interval`, `timeout`, `failure_threshold`, and `recovery_threshold`. Interval and timeout are seconds (0.1 to 3600) and thresholds are counts (1 to 100). A probe succeeds on a `2xx` status. Foreground network failures and upstream `502`, `503`, and `504` also count as failures. Consecutive failures remove a backend, and only consecutive successful probes restore it. Legacy URL strings and an explicit `"health_check": null` leave active checks and health-based exclusion disabled. State is local to each worker.
+
+The gateway charges quota once, before choosing a backend. An empty-body `GET`, `HEAD`, or `OPTIONS` can try one different healthy instance after an upstream connection error or connection timeout. Read and write failures, protocol failures, and HTTP responses end the attempt without replay. Both attempts share the same 15-second upstream deadline. `/health` remains a gateway liveness check and publishes no upstream inventory.
 
 ## Limits and failure responses
 
@@ -133,10 +161,10 @@ Each worker admits up to 16 concurrent proxy requests, including response delive
 | `413` | Request body exceeds 2 MiB |
 | `429` | Rate limit exceeded |
 | `502` | Upstream connection, protocol, or read failure, or response too large |
-| `503` | Worker or connection pool is at capacity, or the rate limit store is unavailable |
+| `503` | Worker or connection pool is at capacity, the rate limit store is unavailable, or the service has no healthy instances |
 | `504` | Upstream deadline or HTTPX network timeout |
 
-Errors are JSON objects with a `detail` string. Unauthenticated requests are not rate limited; put connection and request limits at the ingress to absorb floods. Buffered proxying is intended for bounded HTTP messages. Streaming and protocol upgrades are outside Phase 1.
+Gateway-generated errors are JSON objects with a `detail` string. Unauthenticated requests are not rate limited. Use ingress connection and request limits to absorb floods. Buffered proxying is intended for bounded HTTP messages.
 
 ## Changes from Phase 1
 
@@ -162,4 +190,10 @@ GATEFORGE_TEST_REDIS_URL=redis://127.0.0.1:6379/0 GATEFORGE_REQUIRE_REDIS=1 \
 docker stop gateforge-test-redis
 ```
 
-The tests write only keys under a `gateforge-test:` prefix and remove them. GitHub Actions runs the suite on Python 3.11 and 3.12 with Redis, again without the Redis extra, and starts the Compose stack. See the [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), [Phase 1](docs/learning/phase-01.md) and [Phase 2](docs/learning/phase-02.md) notes, and [changelog](CHANGELOG.md).
+Use a disposable Redis server. Tests isolate bucket keys by prefix, exercise script-cache reload, and create and remove a temporary ACL identity. GitHub Actions runs the suite on Python 3.11 and 3.12 with Redis and runs a separate default-install job. The Compose smoke test below starts a disposable project on loopback, stops and restarts a demo upstream, and verifies a shared Redis quota across two gateway containers.
+
+```bash
+python3 tests/compose_smoke.py
+```
+
+See the [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), learning notes for [Phase 1](docs/learning/phase-01.md), [Phase 2](docs/learning/phase-02.md), and [Phase 3](docs/learning/phase-03.md), and the [changelog](CHANGELOG.md).
