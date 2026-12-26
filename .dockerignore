@@ -1,0 +1,6 @@
+*
+!pyproject.toml
+!gateforge/
+!gateforge/*.py
+!examples/
+!examples/*.py
