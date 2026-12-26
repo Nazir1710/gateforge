@@ -181,7 +181,7 @@ class ResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((response.status_code, response.json()), (503, {"detail": "No healthy upstream instances"}))
         self.assertIn("x-ratelimit-remaining", response.headers)
         self.assertEqual(len(data_attempts), before)
-        self.assertEqual((await client.get("/health")).json(), {"status": "ok", "version": "0.1.0"})
+        self.assertEqual((await client.get("/health")).json(), {"status": "ok", "version": "0.2.0"})
 
         ready["first.test"] = True
         await wait_until(lambda: first.healthy)

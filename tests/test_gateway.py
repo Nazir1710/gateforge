@@ -63,7 +63,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_health_and_openapi(self):
         response = await self.client.get("/health")
-        self.assertEqual(response.json(), {"status": "ok", "version": "0.1.0"})
+        self.assertEqual(response.json(), {"status": "ok", "version": "0.2.0"})
         schema = (await self.client.get("/openapi.json")).json()
         operations = schema["paths"]["/proxy/{service}/{path}"]
         self.assertEqual(set(operations), {"get", "head", "post", "put", "patch", "delete", "options"})

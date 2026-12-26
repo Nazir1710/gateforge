@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
 
 ### Release readiness
+
+- Aligned gateway and dashboard release metadata and added a manual GitHub Pages workflow for the offline demo at `/gateforge/`.
 
 - Contained upstream documents on the dashboard origin in Vite development and preview. The playground now caps response previews while reading them.
 - Validated nested analytics types at runtime and checked types, enums, and required fields against OpenAPI in browser integration. Verified the offline build's static-only network behavior.

@@ -83,6 +83,8 @@ npm test                 # unit tests: parsing, validation, API errors, sample m
 npm run build            # live and sample modes, in dist/
 npm run build:demo       # sample mode only, in dist-demo/
 npm run e2e              # needs both builds, Google Chrome, and GateForge installed in ../.venv
+npm run build:pages      # offline demo with absolute /gateforge/ asset paths
+npm run e2e:demo         # checks the offline build in Chrome without a gateway
 ```
 
 `npm run e2e` starts sample upstreams, a gateway, Vite dev and preview on free loopback ports. Chrome verifies direct navigation containment, the offline build's network behavior, and live flows. The test checks OpenAPI field types and required fields and writes screenshots to `e2e/output/`.
@@ -96,6 +98,8 @@ npm ci && npm run build:demo
 ```
 
 Upload `dist-demo/` to GitHub Pages, Cloudflare Pages, Netlify or any static host. Asset paths are relative and routes use `#/`, so a sub-path needs no configuration or rewrite rules. On hosts that build for you, use `frontend` as the base directory, `npm run build:demo` as the command and `dist-demo` as the output.
+
+For GateForge’s GitHub project site, the manual Pages workflow builds with `npm run build:pages`, verifies the artifact under `/gateforge/`, and uploads `dist-demo/`. [Publication checklist](../docs/RELEASE.md)
 
 Publish `dist-demo/` for public use. The build rejects retained live-client code, has no key fields and uses `connect-src 'none'`. To preview it locally, use `npm run preview -- --mode demo --outDir dist-demo`.
 

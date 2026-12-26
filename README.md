@@ -1,20 +1,57 @@
 # GateForge
 
-GateForge is an MIT-licensed API gateway built with Python 3.11+, FastAPI, Uvicorn, and async HTTPX. It authenticates and meters requests, then routes them to an eligible instance of an operator-configured service. It includes memory or Redis token buckets, load balancing, health checks, bounded failover, circuit breakers, opt-in caching, and protected observability. The local examples bind to loopback. A network deployment needs TLS, ingress limits, and an operator review.
+GateForge is an MIT-licensed API gateway built with FastAPI and async HTTPX. It authenticates and meters clients, routes requests to operator-configured upstreams, and exposes protected operational metrics. **Version 0.2.0** is prepared for the first public release.
 
-[Architecture](docs/ARCHITECTURE.md) · [Benchmark results](docs/BENCHMARKS.md) · [Portfolio notes](docs/PORTFOLIO.md) · [Release checklist](docs/RELEASE.md)
+**Live demo:** Offline sample-data dashboard link pending GitHub Pages publication.
+
+[Quick start](#quick-start) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) · [Portfolio](docs/PORTFOLIO.md) · [Tests](#development) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+## Features
+
+| Area | Capabilities |
+| --- | --- |
+| Access | Scoped API keys with expiry and revocation, per-client and per-service token buckets, and fail-closed Redis quotas |
+| Routing | Round robin, weighted round robin, least active requests, active and passive health checks, bounded failover, and circuit breakers |
+| Caching | Opt-in memory or Redis cache, credential bypass, request coalescing, and invalidation on writes |
+| Observability | Request-correlated JSON logs, protected Prometheus metrics, worker analytics, and an optional Grafana dashboard |
+
+**Stack.** Python 3.11+, FastAPI, Uvicorn, HTTPX, Redis, Docker Compose, Prometheus, Grafana, React, TypeScript, Vite, and GitHub Actions.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Client --> Gateway[FastAPI gateway]
+    Gateway --> Access[API key, service permission, quota]
+    Access --> Cache[Optional response cache]
+    Cache --> Pool[Healthy upstream selection]
+    Pool --> A[Upstream A]
+    Pool --> B[Upstream B]
+    Access -. Shared quota .-> QuotaRedis[(Redis)]
+    Gateway -. Protected metrics .-> Monitor[Prometheus and Grafana]
+```
+
+[Request flow and trust boundaries](docs/ARCHITECTURE.md)
 
 ## Dashboard
 
-An optional React dashboard in [`frontend/`](frontend/) shows the gateway's services, upstream health, rate limiting and cache, and sends requests through it. The gateway runs without it.
+The optional live dashboard shows services, upstream health, rate limits, and cache activity. The offline demo uses simulated traffic and runs as a static site. The local gateway examples bind to loopback. Review TLS, ingress limits, egress rules, and private management routes before network deployment.
 
 ![Dashboard overview in live mode](docs/screenshots/overview.png)
 
-```bash
-cd frontend && nvm use && npm ci && npm run dev   # with a gateway on 127.0.0.1:8000
-```
+[Sample-data screenshot](docs/screenshots/overview-sample.png) · [Upstream health screenshot](docs/screenshots/upstream-health.png) · [Dashboard guide](frontend/README.md)
 
-It has a **live** mode that uses your keys and a clearly labelled **sample data** mode that needs no gateway. Live dev and preview contain upstream documents behind a download and sandbox policy. `npm run build:demo` produces the static public-demo artifact. See the [dashboard guide](frontend/README.md) for runtime requirements, setup, security and hosting, and the [screenshots](docs/screenshots/).
+## Local benchmarks
+
+| Workload | Requests per second |
+| --- | ---: |
+| Direct upstream | 922.2–923.1 |
+| Authenticated gateway forwarding | 543.6–553.0 |
+| Redis quotas across two gateway processes | 478.3–517.6 |
+| Uncached responses | 456.1–461.2 |
+| Warm memory cache | 689.5–692.8 |
+
+These pre-release loopback measurements used four concurrent clients, 1 KiB responses, and two three-second measurement windows per scenario on an Intel Core i5-8365U host. They characterize that workload and setup. Production performance depends on traffic, network, upstreams, and deployment. [Methodology, latency percentiles, recovery measurements, and raw data](docs/BENCHMARKS.md)
 
 ## Quick start
 
@@ -328,7 +365,7 @@ Each worker admits up to 16 concurrent proxy requests, including response delive
 
 Gateway-generated errors are JSON objects with a `detail` string. Unauthenticated requests are not rate limited. Use ingress connection and request limits to absorb floods. Buffered proxying is intended for bounded HTTP messages.
 
-## Changes from Phase 1
+## Compatibility with Phase 1
 
 The route and method contract is unchanged, with these differences for callers and operators:
 
@@ -359,6 +396,17 @@ Use a disposable Redis server. Tests isolate bucket keys by prefix, exercise scr
 ```bash
 python3 tests/compose_smoke.py
 python3 tests/monitoring_smoke.py
+```
+
+For the dashboard, use Node 22.24.0 and Chrome. With GateForge installed in the root virtual environment, run:
+
+```bash
+cd frontend
+nvm use
+npm ci
+npm run lint && npm run typecheck && npm test
+npm run build && npm run build:demo && npm run e2e
+npm run build:pages && npm run e2e:demo
 ```
 
 See the [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md), [roadmap and learning notes](docs/ROADMAP.md), and [changelog](CHANGELOG.md).

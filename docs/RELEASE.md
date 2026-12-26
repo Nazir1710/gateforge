@@ -1,26 +1,45 @@
-# First public release checklist
+# GateForge v0.2.0 publication checklist
 
-## Version recommendation
+The gateway, Python package and dashboard metadata use `0.2.0`. Use the [v0.2.0 release notes](RELEASE-NOTES-v0.2.0.md) for the GitHub release. Public operations require maintainer approval.
 
-Use **v0.2.0** for the first public portfolio release. This is a substantial update from the package's current `0.1.0` metadata and introduces a dashboard, versioned analytics, and operational changes. A major-zero release leaves room to refine deployment and compatibility contracts before offering a `1.0` API guarantee. The release-review branch leaves version metadata and tags for publication approval.
+## Publish the source and verify hosted CI
 
-## Draft v0.2.0 notes
+1. Confirm `origin` points to the intended GitHub repository. For the existing origin, fetch and confirm that the remote branch is an ancestor of the local release. If histories have diverged, review the remote changes before continuing.
+2. Push the prepared local `main` without force, using the repository's normal pull request process if branch protection requires it. Confirm `main` is the default branch. For an existing private repository, review Settings → General → Danger Zone → Change repository visibility before making it public. Enable private vulnerability reporting.
+3. In Actions, open **GateForge verification** on `main` for the release SHA and wait for every job to pass.
 
-- API-key access controls, memory and Redis quotas, configurable pools, health checks, bounded failover, circuit breakers, and opt-in caching.
-- Protected analytics and metrics, structured logs, and a loopback-only Prometheus and Grafana profile.
-- A private live dashboard and a separate offline demo with simulated traffic. Dev and preview contain upstream documents, and the playground bounds the body preview.
-- Reproducible backend, frontend and Compose tests, plus a bounded loopback benchmark with raw results. [Benchmark guide](BENCHMARKS.md)
+```bash
+git switch main
+git fetch origin
+git merge-base --is-ancestor origin/main HEAD && git push -u origin main
+gh run list --workflow ci.yml --branch main --commit "$(git rev-parse HEAD)"
+gh run watch RUN_ID --exit-status
+```
 
-## Before publication
+## Deploy the offline demo
 
-- [ ] Review the release branch diff and the security findings. Re-run dependency and secret scans on the publication commit.
-- [ ] Align the Python package, gateway version and dashboard metadata with the approved version, then rerun the documented checks and build the wheel and both dashboard distributions.
-- [ ] Verify hosted CI on the publication commit and review the public files and dashboard screenshots for credentials and private information.
-- [ ] Enable GitHub private vulnerability reporting and publish the reviewed tag with the release notes.
-- [ ] If a public demo is approved, build `frontend/dist-demo/` using `npm ci` and `npm run build:demo`. Publish only that directory to a static host such as GitHub Pages for a public repository. [GitHub Pages availability](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages)
-- [ ] Smoke-test the published sub-path, hash routes, sample-data banner, and static-only network behavior. Keep the real gateway, live build, admin keys, and monitoring services outside that demo.
+In Settings → Pages, choose **GitHub Actions** as the source. Keep the project repository name `gateforge` for the configured `/gateforge/` asset path. Configure the `github-pages` environment for `main`. Dispatch the workflow after hosted CI passes and deployment is approved.
 
-Any separate network deployment of the live gateway needs an ingress and TLS review, egress restrictions, private management routes, and an operator-owned Redis configuration.
+```bash
+gh workflow run pages.yml --ref main
+gh run list --workflow pages.yml --branch main
+gh run watch RUN_ID --exit-status
+```
+
+Open the URL from the deployment job. Check that the sample data banner appears, assets load under `/gateforge/`, a hash route survives reload, and the sample playground sends no fetch, XHR, or WebSocket requests. Update the README demo placeholder once the URL is verified. [GitHub Pages workflow setup](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
+
+## Publish the release
+
+Tag the SHA that passed hosted CI, even if `main` later moves. Replace `VERIFIED_SHA` with that SHA.
+
+```bash
+git tag -a v0.2.0 VERIFIED_SHA -m "GateForge v0.2.0"
+git push origin refs/tags/v0.2.0
+gh release create v0.2.0 --verify-tag --title "GateForge v0.2.0" --notes-file docs/RELEASE-NOTES-v0.2.0.md
+gh release view v0.2.0
+```
+
+Any live gateway deployment needs an ingress and TLS review, egress restrictions, private management routes, and an operator-owned Redis configuration.
 
 ## Local release review findings
 
