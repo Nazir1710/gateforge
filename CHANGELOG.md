@@ -7,6 +7,7 @@
 - Fixed the dashboard for services named like built-in object properties. `constructor` or `toString` broke pages, and `__proto__` wrote onto `Object.prototype`.
 - The dashboard accepts service names of any length, matching the gateway. It refused names over 64 characters.
 - A malformed `Cache-Control` field now keeps a request or response out of the cache. Before, a garbled `no-store` or `private`, such as `ext=1 private`, could be stored.
+- Documented that the live dashboard needs a single-worker gateway for coherent readings.
 
 ### Release readiness
 

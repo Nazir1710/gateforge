@@ -35,7 +35,7 @@ flowchart LR
 
 ## Dashboard
 
-The optional live dashboard shows services, upstream health, rate limits, and cache activity. The offline demo uses simulated traffic and runs as a static site. The local gateway examples bind to loopback. Review TLS, ingress limits, egress rules, and private management routes before network deployment.
+The optional live dashboard shows services, upstream health, rate limits, and cache activity. Point live mode at a [single gateway worker](frontend/README.md#point-live-mode-at-one-worker). The offline demo uses simulated traffic and runs as a static site. The local gateway examples bind to loopback. Review TLS, ingress limits, egress rules, and private management routes before network deployment.
 
 ![Dashboard overview in live mode](docs/screenshots/overview.png)
 

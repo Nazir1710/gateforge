@@ -38,6 +38,12 @@ Two things live mode derives rather than reads:
 
 All statistics belong to **one worker**: the one that answered.
 
+## Point live mode at one worker
+
+**Live mode needs a gateway that is a single worker process.** Each reading is three requests (overview, services, metrics), and the gateway keeps statistics per process. Behind `uvicorn --workers N` or a load balancer over replicas, the three can come from different processes and successive readings jump between them: with two workers, repeated reads of one service returned 10 and then 2 completed requests. Totals, the per-refresh chart and the health view then mean nothing.
+
+Run one Uvicorn worker (the default) and point `GATEFORGE_URL` or your reverse proxy at that process. To watch several replicas, scrape each one with Prometheus. Invalidation from the dashboard also reaches only the answering worker with the in-memory cache.
+
 ## Run locally
 
 Needs Node 22.18+ within the 22 line or Node 24, and a running gateway. CI and the release browser checks use the exact Node version in `frontend/.nvmrc`.
@@ -105,7 +111,7 @@ Publish `dist-demo/` for public use. The build rejects retained live-client code
 
 ## Self-hosting live mode
 
-Serve `dist/` and the gateway from one origin. This nginx server block keeps administration private:
+Serve `dist/` and the gateway from one origin, with `proxy_pass` pointing at [one gateway worker](#point-live-mode-at-one-worker), not a balanced pool. This nginx server block keeps administration private:
 
 ```nginx
 server {
@@ -161,7 +167,7 @@ Use the gateway directly from API clients when redirects, cookies or embeddable 
 
 ## Limitations
 
-- One worker's view, current totals only. Use Prometheus and Grafana for history, rates and alerts.
+- One worker's view, current totals only, and [only a single-worker gateway gives coherent readings](#point-live-mode-at-one-worker). Use Prometheus and Grafana for history, rates, alerts and more than one replica.
 - The gateway does not report its configured quota, rate limit backend, cache TTL or scope, weights, or whether a service has a health check, so the dashboard does not show them.
 - Remaining quota is known only from replies to requests sent from this tab.
 - Live mode must share the gateway's origin and be served from its root.
