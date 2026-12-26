@@ -5,7 +5,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from fastapi import Response
 
@@ -74,8 +74,19 @@ class CacheStats:
     errors: int = 0
 
 
-# A fetch returns the response plus, only if it may be cached, the entry and its lifetime.
-Fetch = Callable[[], Awaitable[tuple[Response, tuple[CacheEntry, float] | None]]]
+class Cacheable(NamedTuple):
+    entry: CacheEntry
+    lifetime: float  # Seconds the store may keep it.
+
+
+class Fetched(NamedTuple):
+    """One upstream reply, and what may be stored from it."""
+
+    response: Response
+    cacheable: Cacheable | None = None
+
+
+Fetch = Callable[[], Awaitable[Fetched]]
 
 
 class ResponseCache:
@@ -161,7 +172,8 @@ class ResponseCache:
         response, _ = await self._fetch_and_store(plan, lookup, fetch)
         return response
 
-    async def _fetch_and_store(self, plan: CachePlan, lookup: Lookup, fetch: Fetch):
+    async def _fetch_and_store(self, plan: CachePlan, lookup: Lookup,
+                               fetch: Fetch) -> tuple[Response, CacheEntry | None]:
         response, cacheable = await fetch()
         if cacheable is None:
             return response, None

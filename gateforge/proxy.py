@@ -2,16 +2,22 @@
 
 import asyncio
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
 from http.cookiejar import CookieJar, DefaultCookiePolicy
+from typing import NamedTuple
 
 import httpx
 from fastapi import HTTPException, Request, Response
 from starlette.requests import ClientDisconnect
+from starlette.types import Scope
 
-from gateforge.balancing import BackendPool
-from gateforge.cache import STATUS_HEADER, CacheEntry, CachePlan, ResponseCache
+from gateforge.balancing import Backend, BackendPool
+from gateforge.cache import STATUS_HEADER, Cacheable, CachePlan, Fetched, Lookup, ResponseCache
 from gateforge.cache_policy import response_lifetime
+from gateforge.circuit import Permit
 from gateforge.config import is_safe_relative_path, upstream_url
 from gateforge.observability import REQUEST_ID, classify, context, metric
 
@@ -21,8 +27,8 @@ MAX_RESPONSE = 4 * 1024 * 1024
 MAX_IN_FLIGHT = 16
 BODY_DEADLINE = 10
 UPSTREAM_DEADLINE = 15
-SAFE_RETRY_METHODS = {"GET", "HEAD", "OPTIONS"}
-SAFE_METHODS = SAFE_RETRY_METHODS
+# Read-only by definition: they may be tried again and never invalidate.
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 CONNECT_FAILURES = (httpx.ConnectError, httpx.ConnectTimeout)
 PASSIVE_FAILURES = (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.WriteTimeout)
 PASSIVE_FAILURE_STATUSES = {502, 503, 504}
@@ -145,16 +151,116 @@ class UpstreamUnavailable(HTTPException):
             super().__init__(503, "Upstream circuit open", headers={"Retry-After": str(wait)})
 
 
-async def exchange(
-    request: Request, pool: BackendPool, path: str, headers: list[tuple[bytes, bytes]],
-    content: bytes, deadline: asyncio.Timeout, cache: ResponseCache, plan: CachePlan | None, service: str,
-) -> tuple[Response, tuple[CacheEntry, float] | None]:
-    """Ask one instance, or a second after a safe connection failure.
+# Failures after which the upstream cannot have applied a write.
+NOT_SENT = (UpstreamUnavailable, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
-    Also returns what may be cached from the reply, if anything.
-    """
+
+def unavailable_category(pool: BackendPool) -> str:
+    return "circuit_open" if pool.has_healthy_backend() else "no_healthy_upstream"
+
+
+@dataclass(frozen=True)
+class Forwarding:
+    """What every attempt for one incoming request shares."""
+
+    request: Request
+    service: str
+    path: str
+    headers: list[tuple[bytes, bytes]]  # What to send upstream.
+    content: bytes
+    cache: ResponseCache
+    plan: CachePlan | None  # Set only if the reply may be stored.
+    deadline: asyncio.Timeout
+
+
+@dataclass(frozen=True)
+class Refused:
+    """The connection failed before any reply, so another instance may be tried."""
+
+    error: httpx.TransportError
+
+
+async def read_reply(call: Forwarding, upstream: httpx.Response) -> Fetched:
+    """Buffer the reply and decide what of it may be stored."""
+    response = await relay_response(call.request.method, upstream)
+    # This name belongs to the gateway.
+    if STATUS_HEADER in response.headers:
+        del response.headers[STATUS_HEADER]
+    if call.plan is None:
+        return Fetched(response)
+    allowed = response_lifetime(upstream.status_code, upstream.headers.raw, call.plan.config.ttl, call.cache.now())
+    if allowed is None:
+        return Fetched(response)
+    lifetime, age = allowed
+    return Fetched(response, Cacheable(call.cache.entry_from(response, age), lifetime))
+
+
+def note_selection(call: Forwarding, backend: Backend, alternate: bool) -> None:
+    observation = context(call.request.scope)
+    if observation is not None:
+        observation.upstream = backend.identifier
+        observation.retries += int(alternate)
+    if alternate:
+        metric(call.request.scope, "failover_total", call.service, "attempted")
+
+
+def settle_cancellation(call: Forwarding, permit: Permit, elapsed: float) -> str:
+    """Name the outcome of a cancelled attempt, blaming the instance only if fair."""
+    if not call.deadline.expired():
+        return "cancelled"  # A disconnect or shutdown says nothing about the instance.
+    # The shared deadline counts against an instance only if it had a fair share of it.
+    if elapsed >= UPSTREAM_DEADLINE / 2:
+        permit.failure()
+    return "failure"
+
+
+async def attempt(call: Forwarding, backend: Backend, permit: Permit, *, alternate: bool) -> Fetched | Refused:
+    """Send the request to one leased instance and record how it went."""
+    request = call.request
+    generation = backend.generation
+    try:
+        url = upstream_url(backend.config.url, call.path, request.scope["query_string"])
+    except (httpx.InvalidURL, UnicodeError) as exc:
+        raise HTTPException(400, "Invalid upstream path or query") from exc
+    note_selection(call, backend, alternate)
     loop = asyncio.get_running_loop()
-    can_retry = request.method in SAFE_RETRY_METHODS and not content
+    started = loop.time()
+    received_headers = False
+    outcome = "local_error"
+    try:
+        async with request.app.state.client.stream(
+            request.method, url, headers=call.headers, content=call.content,
+            extensions={"trace": backend.trace},
+        ) as upstream:
+            received_headers = True
+            failed_status = upstream.status_code in PASSIVE_FAILURE_STATUSES
+            breaker_config = backend.breaker.config
+            if breaker_config is not None and upstream.status_code in breaker_config.failure_statuses:
+                permit.failure()
+            fetched = await read_reply(call, upstream)
+            outcome = "failure" if fetched.response.status_code >= 500 else "success"
+    except (*CONNECT_FAILURES, *PASSIVE_FAILURES) as exc:
+        outcome = "failure"
+        backend.observe(False, generation)
+        permit.failure()
+        if isinstance(exc, CONNECT_FAILURES) and not received_headers:
+            return Refused(exc)
+        raise
+    except asyncio.CancelledError:
+        outcome = settle_cancellation(call, permit, loop.time() - started)
+        raise
+    finally:
+        metric(request.scope, "upstream_requests_total", call.service, backend.identifier, outcome)
+        if alternate:
+            metric(request.scope, "failover_total", call.service, "succeeded" if outcome == "success" else "failed")
+    backend.observe(not failed_status, generation)
+    permit.success()  # Ignored if a failure was already reported.
+    return fetched
+
+
+async def exchange(call: Forwarding, pool: BackendPool) -> Fetched:
+    """Ask one instance, or a second after a safe connection failure."""
+    can_retry = call.request.method in SAFE_METHODS and not call.content
     failed_backend = None
     first_error = None
     while True:
@@ -165,70 +271,79 @@ async def exchange(
                 raise UpstreamUnavailable(pool)
             # No await since selection, so the circuit still accepts this attempt.
             with backend.breaker.permit() as permit:
-                generation = backend.generation
-                try:
-                    url = upstream_url(backend.config.url, path, request.scope["query_string"])
-                except (httpx.InvalidURL, UnicodeError) as exc:
-                    raise HTTPException(400, "Invalid upstream path or query") from exc
-                received_headers = False
-                started = loop.time()
-                cacheable = None
-                outcome = "local_error"
-                alternate = failed_backend is not None
-                observation = context(request.scope)
-                if observation is not None:
-                    observation.upstream = backend.identifier
-                    observation.retries += int(alternate)
-                if alternate:
-                    metric(request.scope, "failover_total", service, "attempted")
-                try:
-                    async with request.app.state.client.stream(
-                        request.method, url, headers=headers, content=content,
-                        extensions={"trace": backend.trace},
-                    ) as upstream:
-                        received_headers = True
-                        failed_status = upstream.status_code in PASSIVE_FAILURE_STATUSES
-                        breaker_config = backend.breaker.config
-                        if breaker_config is not None and upstream.status_code in breaker_config.failure_statuses:
-                            permit.failure()
-                        response = await relay_response(request.method, upstream)
-                        # This name belongs to the gateway.
-                        if STATUS_HEADER in response.headers:
-                            del response.headers[STATUS_HEADER]
-                        if plan is not None:
-                            allowed = response_lifetime(upstream.status_code, upstream.headers.raw,
-                                                        plan.config.ttl, cache.now())
-                            if allowed is not None:
-                                lifetime, age = allowed
-                                cacheable = (cache.entry_from(response, age), lifetime)
-                        outcome = "failure" if response.status_code >= 500 else "success"
-                except CONNECT_FAILURES as exc:
-                    outcome = "failure"
-                    backend.observe(False, generation)
-                    permit.failure()
-                    if can_retry and failed_backend is None and not received_headers:
-                        failed_backend, first_error = backend, exc
-                        continue
-                    raise
-                except PASSIVE_FAILURES:
-                    outcome = "failure"
-                    backend.observe(False, generation)
-                    permit.failure()
-                    raise
-                except asyncio.CancelledError:
-                    # The shared deadline counts against an instance only if it had a fair
-                    # share of it. A disconnect or shutdown says nothing about the instance.
-                    if deadline.expired() and loop.time() - started >= UPSTREAM_DEADLINE / 2:
-                        permit.failure()
-                    outcome = "failure" if deadline.expired() else "cancelled"
-                    raise
-                finally:
-                    metric(request.scope, "upstream_requests_total", service, backend.identifier, outcome)
-                    if alternate:
-                        metric(request.scope, "failover_total", service, "succeeded" if outcome == "success" else "failed")
-                backend.observe(not failed_status, generation)
-                permit.success()  # Ignored if a failure was already reported.
-                return response, cacheable
+                result = await attempt(call, backend, permit, alternate=failed_backend is not None)
+                if isinstance(result, Fetched):
+                    return result
+                if not can_retry or failed_backend is not None:
+                    raise result.error
+                failed_backend, first_error = backend, result.error
+
+
+class Consulted(NamedTuple):
+    """What asking the cache settled, before any upstream is involved."""
+
+    headers: list[tuple[bytes, bytes]]  # What to forward.
+    content: bytes | None = None  # None: the body has not been read.
+    plan: CachePlan | None = None
+    lookup: Lookup | None = None  # None: the cache takes no further part.
+
+
+async def consult_cache(request: Request, cache: ResponseCache, service: str, path: str,
+                        headers: list[tuple[bytes, bytes]]) -> Consulted:
+    """Decide whether the cache takes part in this request and, if so, look it up."""
+    observation = context(request.scope)
+    if observation is not None:
+        observation.cache_status = "bypass"
+    plan = cache.plan(service, client=request.state.client, method=request.method, path=path,
+                      query=request.scope["query_string"], headers=request.headers.raw, forwarded=headers)
+    if plan is None:
+        return Consulted(headers)
+    content = await read_body(request)
+    if content:  # A body that no header announced.
+        cache.stats[service].bypasses += 1
+        return Consulted(headers, content)
+    lookup = await cache.lookup(plan)
+    if observation is not None and lookup is not None:
+        observation.cache_status = "hit" if lookup.entry is not None else "miss"
+    return Consulted(plan.headers, content, plan, lookup)
+
+
+async def ask_upstream(call: Forwarding, pool: BackendPool, lookup: Lookup | None) -> Response:
+    """Exchange with the upstream, filling the cache where it takes part."""
+    fetch = partial(exchange, call, pool)
+    if call.plan is None or lookup is None:
+        return (await fetch()).response
+    if call.plan.policy.lookup:
+        return await call.cache.coalesce(call.plan, lookup, fetch)
+    return await call.cache.fetch(call.plan, lookup, fetch)
+
+
+@contextmanager
+def gateway_errors(scope: Scope, pool: BackendPool) -> Iterator[None]:
+    """Turn a failed exchange into the gateway's documented reply and log category."""
+    try:
+        yield
+    except UpstreamUnavailable:
+        classify(scope, unavailable_category(pool))
+        raise
+    except httpx.PoolTimeout as exc:
+        classify(scope, "upstream_pool_busy")
+        raise HTTPException(503, "Gateway busy") from exc
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        classify(scope, "upstream_timeout")
+        raise HTTPException(504, "Upstream timeout") from exc
+    except httpx.HTTPError as exc:
+        classify(scope, "upstream_transport")
+        raise HTTPException(502, "Upstream unavailable") from exc
+
+
+def mark_cache_status(scope: Scope, response: Response, looked_up: bool) -> None:
+    """Label the reply of a cached service, in its header and its log record."""
+    if response.headers.get(STATUS_HEADER) != "HIT":
+        response.headers[STATUS_HEADER] = "MISS" if looked_up else "BYPASS"
+    observation = context(scope)
+    if observation is not None:
+        observation.cache_status = response.headers[STATUS_HEADER].lower()
 
 
 async def forward(request: Request, pool: BackendPool, path: str, *,
@@ -237,76 +352,41 @@ async def forward(request: Request, pool: BackendPool, path: str, *,
     if not is_safe_relative_path(path):
         raise HTTPException(400, "Invalid upstream path")
 
-    headers = request_headers(request)
     cached_service = cache.enabled(service)
-    observation = context(request.scope)
-    content = plan = lookup = None
+    consulted = Consulted(request_headers(request))
     if cached_service:
-        if observation is not None:
-            observation.cache_status = "bypass"
-        plan = cache.plan(service, client=request.state.client, method=request.method, path=path,
-                          query=request.scope["query_string"], headers=request.headers.raw,
-                          forwarded=headers)
-        if plan is not None:
-            content = await read_body(request)
-            if content:  # A body that no header announced.
-                cache.stats[service].bypasses += 1
-                plan = None
-            else:
-                headers = plan.headers
-                lookup = await cache.lookup(plan)
-                if observation is not None and lookup is not None:
-                    observation.cache_status = "hit" if lookup.entry is not None else "miss"
-                # A fresh entry is served even when no instance is reachable.
-                if lookup is not None and lookup.entry is not None:
-                    return cache.respond(lookup.entry)
+        consulted = await consult_cache(request, cache, service, path, consulted.headers)
+        # A fresh entry is served even when no instance is reachable.
+        if consulted.lookup is not None and consulted.lookup.entry is not None:
+            return cache.respond(consulted.lookup.entry)
 
     if not pool.has_available_backend():
-        classify(request.scope, "circuit_open" if pool.has_healthy_backend() else "no_healthy_upstream")
+        classify(request.scope, unavailable_category(pool))
         raise UpstreamUnavailable(pool)
+    content = consulted.content
     if content is None:
         content = await read_body(request)
 
     # Set for writes until we learn the upstream cannot have applied them.
     may_have_written = cached_service and request.method not in SAFE_METHODS
     try:
-        # One budget for waiting on another request, the attempt and any failover.
-        async with asyncio.timeout(UPSTREAM_DEADLINE) as deadline:
-            fetch = partial(exchange, request, pool, path, headers, content, deadline, cache,
-                            plan if lookup is not None else None, service)
-            if lookup is None:
-                response, _ = await fetch()
-            elif plan.policy.lookup:
-                response = await cache.coalesce(plan, lookup, fetch)
-            else:
-                response = await cache.fetch(plan, lookup, fetch)
-    except UpstreamUnavailable:
-        classify(request.scope, "circuit_open" if pool.has_healthy_backend() else "no_healthy_upstream")
-        may_have_written = False
-        raise
-    except httpx.PoolTimeout as exc:
-        classify(request.scope, "upstream_pool_busy")
-        may_have_written = False
-        raise HTTPException(503, "Gateway busy") from exc
-    except (TimeoutError, httpx.TimeoutException) as exc:
-        classify(request.scope, "upstream_timeout")
-        if isinstance(exc, httpx.ConnectTimeout):
-            may_have_written = False
-        raise HTTPException(504, "Upstream timeout") from exc
-    except httpx.HTTPError as exc:
-        classify(request.scope, "upstream_transport")
-        if isinstance(exc, httpx.ConnectError):
-            may_have_written = False
-        raise HTTPException(502, "Upstream unavailable") from exc
+        with gateway_errors(request.scope, pool):
+            try:
+                # One budget for waiting on another request, the attempt and any failover.
+                async with asyncio.timeout(UPSTREAM_DEADLINE) as deadline:
+                    call = Forwarding(request, service, path, consulted.headers, content, cache,
+                                      consulted.plan if consulted.lookup is not None else None, deadline)
+                    response = await ask_upstream(call, pool, consulted.lookup)
+            except NOT_SENT:
+                may_have_written = False
+                raise
     finally:
         # Before replying, so the writer reads its own write on the next request.
         if may_have_written:
             await cache.invalidate(service)
 
-    if cached_service and response.headers.get(STATUS_HEADER) != "HIT":
-        response.headers[STATUS_HEADER] = "MISS" if lookup is not None else "BYPASS"
-    if observation is not None and cached_service:
-        observation.cache_status = response.headers[STATUS_HEADER].lower()
+    if cached_service:
+        mark_cache_status(request.scope, response, consulted.lookup is not None)
     if response.status_code >= 500:
         classify(request.scope, "upstream_status")
     return response
