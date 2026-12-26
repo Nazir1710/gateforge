@@ -93,7 +93,8 @@ export class DemoSource implements GatewaySource {
   readonly mode = "demo";
   private readonly now: () => number;
   private readonly delayMs: number;
-  private readonly services = sampleServices();
+  // A Map, so a name such as "constructor" is simply absent.
+  private readonly services = new Map(Object.entries(sampleServices()));
   private readonly started: number;
   private readonly cached = new Map<string, { sequence: number; expires: number; stored: number }>();
   private tokens = DEMO_QUOTA.capacity;
@@ -113,7 +114,7 @@ export class DemoSource implements GatewaySource {
 
   async snapshot(): Promise<Snapshot> {
     await this.pause();
-    const services: ServiceSnapshot[] = Object.entries(this.services).map(([name, item]) => ({
+    const services: ServiceSnapshot[] = [...this.services].map(([name, item]) => ({
       schema_version: 1,
       scope: "worker",
       service: name,
@@ -142,14 +143,14 @@ export class DemoSource implements GatewaySource {
       services.reduce((sum, service) => sum + (service.cache?.[key] ?? 0), 0);
 
     const metrics: MetricsSummary = {
-      latency: Object.fromEntries(Object.entries(this.services).map(([name, s]) => [name, histogram(s.latency)])),
-      healthChecks: {
-        "orders/backend-1": { success: 720, failure: 0 },
-        "orders/backend-2": { success: 718, failure: 2 },
-        "orders/backend-3": { success: 650, failure: 70 },
-      },
+      latency: new Map([...this.services].map(([name, item]) => [name, histogram(item.latency)])),
+      healthChecks: new Map([
+        ["orders/backend-1", { success: 720, failure: 0 }],
+        ["orders/backend-2", { success: 718, failure: 2 }],
+        ["orders/backend-3", { success: 650, failure: 70 }],
+      ]),
       transitions: [{ service: "payments", upstream: "backend-2", from: "closed", to: "open", count: 1 }],
-      failovers: { orders: { attempted: 9, succeeded: 8, failed: 1 } },
+      failovers: new Map([["orders", { attempted: 9, succeeded: 8, failed: 1 }]]),
     };
 
     return {
@@ -197,7 +198,7 @@ export class DemoSource implements GatewaySource {
   }
 
   async send(request: ProxyRequest): Promise<ProxyResult> {
-    const service = this.services[request.service];
+    const service = this.services.get(request.service);
     if (!service) {
       throw new ApiError("http", `The sample has only: ${DEMO_SERVICES.join(", ")}`, 404);
     }
@@ -272,7 +273,7 @@ export class DemoSource implements GatewaySource {
 
   async invalidate(service: string): Promise<void> {
     await this.pause();
-    if (!this.services[service]?.cache) throw new ApiError("http", "Service has no cache", 404);
+    if (!this.services.get(service)?.cache) throw new ApiError("http", "Service has no cache", 404);
     this.cached.clear();
   }
 }

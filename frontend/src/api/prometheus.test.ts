@@ -33,14 +33,40 @@ describe("summarizeMetrics", () => {
   const summary = summarizeMetrics(EXPOSITION);
 
   it("turns cumulative buckets into per-bucket counts and drops non-proxy traffic", () => {
-    expect(Object.keys(summary.latency)).toEqual(["demo"]);
-    expect(summary.latency.demo).toEqual({ bounds: [0.005, 0.01, 0.025, Infinity], counts: [2, 4, 2, 2], count: 10, sum: 1.5 });
+    expect([...summary.latency.keys()]).toEqual(["demo"]);
+    expect(summary.latency.get("demo")).toEqual({ bounds: [0.005, 0.01, 0.025, Infinity], counts: [2, 4, 2, 2], count: 10, sum: 1.5 });
   });
 
   it("collects probes, transitions and failovers", () => {
-    expect(summary.healthChecks["demo/backend-1"]).toEqual({ success: 7, failure: 2 });
+    expect(summary.healthChecks.get("demo/backend-1")).toEqual({ success: 7, failure: 2 });
     expect(summary.transitions).toEqual([{ service: "demo", upstream: "backend-1", from: "closed", to: "open", count: 1 }]);
-    expect(summary.failovers.demo).toEqual({ attempted: 3, succeeded: 0, failed: 0 });
+    expect(summary.failovers.get("demo")).toEqual({ attempted: 3, succeeded: 0, failed: 0 });
+  });
+});
+
+// Valid gateway service names that are also inherited properties of a plain object.
+const INHERITED = ["constructor", "__proto__", "prototype", "toString", "valueOf", "hasOwnProperty"];
+
+describe("service names that shadow object properties", () => {
+  const read = (service: string) => summarizeMetrics([
+    bucket(service, "0.005", 2), bucket(service, "+Inf", 3),
+    `gateforge_http_request_duration_seconds_sum{service="${service}"} 0.5`,
+    `gateforge_health_checks_total{service="${service}",upstream="backend-1",result="success"} 4`,
+    `gateforge_failover_total{service="${service}",result="attempted"} 7`,
+  ].join("\n"));
+
+  it.each(INHERITED)("aggregates %s like any other name", (service) => {
+    const summary = read(service);
+    expect(summary.latency.get(service)).toEqual({ bounds: [0.005, Infinity], counts: [2, 1], count: 3, sum: 0.5 });
+    expect(summary.healthChecks.get(`${service}/backend-1`)).toEqual({ success: 4, failure: 0 });
+    expect(summary.failovers.get(service)).toEqual({ attempted: 7, succeeded: 0, failed: 0 });
+    for (const shared of [Object, Object.prototype]) expect(shared).not.toHaveProperty("attempted");
+  });
+
+  it.each(INHERITED)("finds nothing for %s when it has had no traffic", (service) => {
+    const summary = summarizeMetrics("");
+    expect(summary.latency.get(service)).toBeUndefined();
+    expect(summary.failovers.get(service)).toBeUndefined();
   });
 });
 

@@ -2,6 +2,10 @@
 
 ## v0.2.0
 
+### Pre-release review
+
+- Fixed the dashboard for services named like built-in object properties. `constructor` or `toString` broke pages, and `__proto__` wrote onto `Object.prototype`.
+
 ### Release readiness
 
 - Added a loopback-only Compose acceptance lab with repeatable routing, shared quota, cache isolation, failure and recovery, dashboard, and monitoring scenarios.

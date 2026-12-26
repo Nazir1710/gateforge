@@ -8,7 +8,7 @@ function Body({ snapshot }: { snapshot: Snapshot }) {
   const { services, metrics } = snapshot;
   const instances = services.flatMap((service) => service.upstreams.map((upstream) => ({ service: service.service, ...upstream })));
   if (!instances.length) return <Empty title="No upstream instances configured" />;
-  const failovers = Object.entries(metrics.failovers);
+  const failovers = [...metrics.failovers];
 
   return (
     <>
@@ -24,7 +24,7 @@ function Body({ snapshot }: { snapshot: Snapshot }) {
         <Table caption="Upstream instances"
           head={["Service", "Instance", "Health", "Circuit", "Routable", "Active", "Attempts", "Failures", "Probes passed / failed"]}>
           {instances.map((item) => {
-            const probes = metrics.healthChecks[`${item.service}/${item.id}`];
+            const probes = metrics.healthChecks.get(`${item.service}/${item.id}`);
             return (
               <tr key={`${item.service}/${item.id}`}>
                 <td>{item.service}</td>

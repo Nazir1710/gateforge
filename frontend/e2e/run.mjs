@@ -139,7 +139,8 @@ async function main() {
 
   const instances = [`http://127.0.0.1:${portA}`, `http://127.0.0.1:${portB}`];
   const admin = makeKey("ops", "--admin");
-  const caller = makeKey("playground", "--service", "demo", "--service", "catalog", "--service", "resilient");
+  const caller = makeKey("playground", "--service", "demo", "--service", "catalog", "--service", "resilient",
+    "--service", "constructor");
   const burster = makeKey("burst", "--service", "demo");
   const documentKey = makeKey("release-audit", "--service", "auditdoc");
   const fixture = await documentFixture();
@@ -152,6 +153,8 @@ async function main() {
         catalog: { instances, cache: { ttl: 60, scope: "shared" } },
         resilient: { instances, health_check: null, circuit_breaker: { failure_threshold: 2, recovery_timeout: 120 } },
         auditdoc: fixture,
+        // A valid name that is also an inherited property of a plain object.
+        constructor: instances[0],
       }),
       GATEFORGE_API_KEYS: JSON.stringify([admin.record, caller.record, burster.record, documentKey.record]),
       GATEFORGE_RATE_LIMIT_BACKEND: "memory",
@@ -263,6 +266,24 @@ async function main() {
     await button("Cached read").click();
     await button("Send request").click();
     await see("Not in the cache");
+
+    step("A service named like a built-in property renders before and after traffic");
+    for (const title of ["Overview", "Services", "Upstream health"]) {
+      await go(title);
+      await see("constructor");
+    }
+    await go("API playground");
+    await page.getByRole("combobox", { name: "Service" }).fill("constructor");
+    await page.getByRole("textbox", { name: /^Path/ }).fill("echo");
+    await button("Send request").click();
+    await see("GET /constructor/echo");
+    await go("Services");
+    await see("constructor");
+    await button("Refresh now").click();
+    await go("Overview");
+    await see("Service health");
+    assert.deepEqual(problems, []);
+    await go("API playground");
 
     step("Playground input cannot name another destination");
     await page.getByRole("textbox", { name: /^Path/ }).fill("../admin/cache");
