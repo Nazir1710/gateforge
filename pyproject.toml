@@ -12,5 +12,10 @@ dependencies = ["fastapi>=0.115,<1", "httpx>=0.27,<1", "uvicorn>=0.30,<1"]
 [project.optional-dependencies]
 redis = ["redis>=5.0.2,<9"]
 
+[project.urls]
+Repository = "https://github.com/Nazir1710/gateforge"
+Issues = "https://github.com/Nazir1710/gateforge/issues"
+Changelog = "https://github.com/Nazir1710/gateforge/blob/main/CHANGELOG.md"
+
 [tool.setuptools.packages.find]
 include = ["gateforge*"]
