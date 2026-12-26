@@ -1,6 +1,6 @@
 # GateForge
 
-GateForge is a Python 3.11+ API gateway built with FastAPI, Uvicorn, and async HTTPX. It authenticates and meters requests, then routes them to a healthy instance of an operator-configured service. It supports per-client token buckets in memory or Redis, three load-balancing strategies, and bounded failover. It is intended for local development and trusted networks. TLS termination, ingress limits, and deployment review are still to come.
+GateForge is a Python 3.11+ API gateway built with FastAPI, Uvicorn, and async HTTPX. It authenticates and meters requests, then routes them to a healthy instance of an operator-configured service. It supports per-client token buckets in memory or Redis, three load-balancing strategies, bounded failover, per-instance circuit breakers, and opt-in response caching. It is intended for local development and trusted networks. TLS termination, ingress limits, and deployment review are still to come.
 
 ## Quick start
 
@@ -40,17 +40,23 @@ OpenAPI is available at [the local `/docs` endpoint](http://127.0.0.1:8000/docs)
 
 ### Docker Compose
 
-Compose runs the gateway, two sample upstreams, and Redis. Create `.env` from the example, generate a key inside the image, and paste its record into `GATEFORGE_API_KEYS`.
+Compose runs the gateway, two sample upstreams, and two Redis servers (one for quotas, one for the cache). Create `.env` from the example, generate a key inside the image, and paste its record into `GATEFORGE_API_KEYS`.
 
 ```bash
 cp .env.example .env
 docker compose build
-docker compose run --rm --no-deps gateway python -m gateforge.keygen --client demo --service demo
+docker compose run --rm --no-deps gateway python -m gateforge.keygen --client demo \
+  --service demo --service catalog --service resilient
 # edit .env, then
 docker compose up --wait
 ```
 
-The gateway is published on `127.0.0.1:8000`. Redis and the demo upstreams stay on the Compose network. Redis keeps no data on disk. Send successive authenticated requests to `/proxy/demo/echo` and inspect `X-Demo-Instance` for `a` and `b`. `docker compose stop upstream` removes `a` from routing as health checks observe the failure. `docker compose start upstream` restores it after recovery checks pass.
+The gateway is published on `127.0.0.1:8000`. Redis and the demo upstreams stay on the Compose network. Neither Redis keeps data on disk. Send successive authenticated requests to `/proxy/demo/echo` and inspect `X-Demo-Instance` for `a` and `b`. `docker compose stop upstream` removes `a` from routing as health checks observe the failure. `docker compose start upstream` restores it after recovery checks pass.
+
+The other two services use the same upstreams:
+
+- `/proxy/catalog/echo` is cached. The first request shows `X-GateForge-Cache: MISS`, repeats show `HIT` with the same `X-Demo-Sequence`.
+- `/proxy/resilient/flaky` fails with `503` on instance `a`. After two failures its circuit opens and every request goes to `b` until a trial is due two seconds later.
 
 ## Authentication and authorization
 
@@ -68,6 +74,7 @@ Configure records with `GATEFORGE_API_KEYS` (inline JSON) or `GATEFORGE_API_KEYS
 | `services` | yes | Service names this key may call, `["*"]` for all, `[]` for none |
 | `expires_at` | no | ISO 8601 with a time zone, such as `2027-06-30T00:00:00Z` |
 | `revoked` | no | `true` rejects the key |
+| `admin` | no | `true` allows the [cache administration](#cache-administration) routes |
 
 Unknown or duplicated fields, duplicate ids, and malformed values stop startup. Omit `expires_at` for keys without an expiry. Expiry is checked on every request. **Records are read at startup**, so adding or revoking a key takes effect when every gateway process has restarted. To rotate, add a second key for the same client, move callers to it, then revoke the old one.
 
@@ -85,7 +92,7 @@ Each client has a token bucket: it starts full with `capacity` tokens, each admi
 
 A service limit adds a second bucket per client for that service. A request must have a token in both, and it takes from both or neither. It limits each client separately; there is no shared cap across clients for a service. Rate limiting cannot be switched off.
 
-Requests that reach the limiter are charged even if they later fail, for example on an invalid path or an upstream error. Requests answered with `401`, `403`, `404` for an unknown service, `405`, or the concurrency limit's `503` are not.
+Cached responses are charged like any other. Requests that reach the limiter are charged even if they later fail, for example on an invalid path or an upstream error. Requests answered with `401`, `403`, `404` for an unknown service, `405`, or the concurrency limit's `503` are not.
 
 Responses that pass or fail the limiter carry these headers, describing the bucket closest to its limit. They replace upstream headers of the same names.
 
@@ -140,11 +147,110 @@ Use a trusted operator-controlled JSON object. Service names may contain ASCII l
 
 The shared client pools connections and relays caller cookies and repeated upstream `Set-Cookie` headers without storing cookies between requests. GateForge strips `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, and common URL rewrite headers supplied by clients. The downstream HTTP server supplies `Date` and `Server`. Upstream services should apply their own authorization and trust policies to forwarded application headers.
 
+A service object accepts `instances`, `strategy`, `health_check`, `circuit_breaker`, and `cache`. A plain URL string gets none of the last three.
+
 ### Health and failover
 
 Service objects probe `GET /health` by default, relative to each instance's base path. Customize `health_check.path`, `interval`, `timeout`, `failure_threshold`, and `recovery_threshold`. Interval and timeout are seconds (0.1 to 3600) and thresholds are counts (1 to 100). A probe succeeds on a `2xx` status. Foreground network failures and upstream `502`, `503`, and `504` also count as failures. Consecutive failures remove a backend, and only consecutive successful probes restore it. Legacy URL strings and an explicit `"health_check": null` leave active checks and health-based exclusion disabled. State is local to each worker.
 
 The gateway charges quota once, before choosing a backend. An empty-body `GET`, `HEAD`, or `OPTIONS` can try one different healthy instance after an upstream connection error or connection timeout. Read and write failures, protocol failures, and HTTP responses end the attempt without replay. Both attempts share the same 15-second upstream deadline. `/health` remains a gateway liveness check and publishes no upstream inventory.
+
+## Circuit breakers
+
+Every instance of a service object has its own circuit breaker in each worker. It is on by default with these values; set `"circuit_breaker": null` to disable it.
+
+```json
+{"orders": {"instances": ["http://127.0.0.1:8001", "http://127.0.0.1:8002"],
+            "circuit_breaker": {"failure_threshold": 5, "recovery_timeout": 30, "half_open_max_requests": 1}}}
+```
+
+| State | Traffic | Leaves when |
+| --- | --- | --- |
+| `CLOSED` | Normal | `failure_threshold` consecutive failures (1–100) open it |
+| `OPEN` | None | `recovery_timeout` seconds pass (0.1–3600) and a request arrives |
+| `HALF_OPEN` | Up to `half_open_max_requests` trials at once (1–16) | The first trial to report closes or reopens it |
+
+| Outcome of an attempt | Counts as |
+| --- | --- |
+| Connection error or timeout, network or protocol error, read or write timeout, `502`, `503`, `504` | Failure |
+| The 15-second upstream deadline expiring, if this attempt had at least half of it | Failure |
+| Any other response, including `4xx` and `500` | Success, resets the count |
+| Caller disconnect, shutdown, full connection pool, invalid path, response over the size limit | Neither |
+
+A circuit breaker and a health check are separate, and an instance receives requests only when **both** allow it:
+
+| | Health check | Circuit breaker |
+| --- | --- | --- |
+| Evidence | Scheduled probes and real traffic | Real traffic only |
+| Recovers by | Successful probes | A successful trial request |
+| Typical catch | An instance that is down, even when idle | An instance that answers probes but fails requests |
+
+A passing probe never closes a circuit, and a closed circuit does not make an unhealthy instance eligible. Open instances are skipped and the others keep serving. If no instance may be tried, the gateway answers `503` without reading the body or sending anything: `No healthy upstream instances`, or `Upstream circuit open` with `Retry-After`. Breakers add no attempts: the single safe failover described above is still the only retry.
+
+## Response caching
+
+Caching is off unless a service object has a `cache` entry:
+
+```json
+{"catalog": {"instances": ["http://127.0.0.1:8001"],
+             "cache": {"ttl": 30, "scope": "client", "max_entry_bytes": 262144}}}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `ttl` | required | Longest time an entry is served, 0.1–86400 seconds |
+| `scope` | `client` | `client` keeps entries separate for each client name. `shared` lets all authorized clients of the service use one entry |
+| `max_entry_bytes` | `262144` | Larger responses are served and not stored (up to 4 MiB) |
+
+Use `shared` only when the upstream's answer does not depend on who asks. GateForge sends upstreams no caller identity, so two callers share an entry only when they send identical forwarded requests.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GATEFORGE_CACHE_BACKEND` | `memory` | `memory` or `redis` |
+| `GATEFORGE_CACHE_REDIS_URL` | none | Required for `redis` |
+| `GATEFORGE_CACHE_MAX_BYTES` | `33554432` | Total size of the in-memory cache, per process, up to 1 GiB. Least recently used entries are evicted |
+
+### What is cached
+
+A **request** takes part only if it is a `GET` without a body and without `Authorization`, `Cookie`, `Proxy-Authorization`, `Range`, `If-*`, `Upgrade`, or `Cache-Control: no-store`.
+
+A **response** is stored only if it is a `200` that fits the size limit and has no `Set-Cookie`, `Content-Range`, `Cache-Control: private`, `no-store` or `no-cache`, `Pragma: no-cache`, `Vary: *`, or non-identity `Content-Encoding`.
+
+It is kept for the shortest of `ttl` and the upstream's `s-maxage`, `max-age`, or `Expires`, minus its `Age`. **A response with no freshness headers is kept for `ttl`**, so enable caching only for services where that is safe, and have the upstream mark personal responses `private` or `no-store`.
+
+The cache key covers the service, its instance list, the client (in `client` scope), the method, path, query string, and every header forwarded upstream. Any header named by `Vary` is therefore already part of the key. Headers that differ on every request, such as request ids, prevent hits.
+
+On requests that take part, `Cache-Control` and `Pragma` are instructions to the gateway and are not forwarded: `no-cache` fetches a fresh reply and stores it, `max-age=N` accepts only entries up to N seconds old, and any other directive goes to the upstream.
+
+Authentication, authorization, and rate limiting happen before the lookup. Replies from a cached service, though not gateway errors, carry `X-GateForge-Cache`: `HIT` (with `Age`), `MISS`, or `BYPASS`. A fresh entry is served even when no instance is reachable.
+
+Identical misses in one worker are coalesced: one asks the upstream and the others wait for it, within their 15-second deadline. They receive its reply only if it was eligible for storing; otherwise each asks for itself.
+
+### Invalidation
+
+- A `POST`, `PUT`, `PATCH`, or `DELETE` through the gateway drops **every** entry of that service before the reply is sent, unless the upstream certainly did not apply it (a `4xx`, a failed connection, or no instance to try).
+- An administrator can drop a service's entries, as below.
+- Writes that bypass the gateway are not seen. The `ttl` bounds how stale an entry can be.
+
+### Cache administration
+
+```bash
+python -m gateforge.keygen --client ops --admin
+curl -H 'X-API-Key: <admin_key>' http://127.0.0.1:8000/admin/cache
+curl -X DELETE -H 'X-API-Key: <admin_key>' http://127.0.0.1:8000/admin/cache/catalog
+```
+
+`GET` returns `hits`, `misses`, `bypasses`, `stores`, `coalesced`, and `errors` for each cached service, counted by the worker that answers. A coalesced request is also counted as a miss. `DELETE` returns `204`. These routes need a record with `"admin": true` (`"services": ["*"]` is not enough) and are not rate limited, so keep them off public ingress.
+
+### Cache backends and failures
+
+`memory` is private to each process: replicas fill their own caches, and invalidation reaches only the process that handled the write. `redis` shares entries and invalidation. Install the `redis` extra and give it **its own Redis server** with a `maxmemory` limit and `maxmemory-policy allkeys-lru`. A cache filling the limiter's `noeviction` Redis would make every request fail.
+
+**If the cache Redis cannot answer, requests go to the upstream** (`X-GateForge-Cache: BYPASS`), waiting up to 0.25 seconds to find out. The rate limiter still fails closed. A failed invalidation does not fail the write: that worker retries before its next read, while other replicas can serve the old entry until it expires.
+
+### Not supported
+
+Revalidation (`ETag`, `Last-Modified`), serving stale content, range requests, caching `HEAD` or any status other than `200`, `CDN-Cache-Control` and `Surrogate-Control`, per-path rules, and invalidating a single URL. Custom credential headers do not bypass the cache: they are part of the key, so only a request with the same value can match.
 
 ## Limits and failure responses
 
@@ -161,7 +267,7 @@ Each worker admits up to 16 concurrent proxy requests, including response delive
 | `413` | Request body exceeds 2 MiB |
 | `429` | Rate limit exceeded |
 | `502` | Upstream connection, protocol, or read failure, or response too large |
-| `503` | Worker or connection pool is at capacity, the rate limit store is unavailable, or the service has no healthy instances |
+| `503` | Worker or connection pool is at capacity, the rate limit store is unavailable, or every instance is unhealthy or has an open circuit |
 | `504` | Upstream deadline or HTTPX network timeout |
 
 Gateway-generated errors are JSON objects with a `detail` string. Unauthenticated requests are not rate limited. Use ingress connection and request limits to absorb floods. Buffered proxying is intended for bounded HTTP messages.
@@ -170,6 +276,8 @@ Gateway-generated errors are JSON objects with a `detail` string. Unauthenticate
 
 The route and method contract is unchanged, with these differences for callers and operators:
 
+- Service objects now have a circuit breaker unless it is set to `null`.
+- An upstream's `X-GateForge-Cache` header is removed, and cached services consume `Cache-Control` and `Pragma` on cacheable requests.
 - Every `/proxy` request, including `OPTIONS`, needs a configured API key.
 - `X-API-Key` is consumed by the gateway. An upstream that expects its own `X-API-Key` from callers will not receive it.
 - Callers are rate limited by default, and `X-RateLimit-*` response headers belong to the gateway.
@@ -190,10 +298,10 @@ GATEFORGE_TEST_REDIS_URL=redis://127.0.0.1:6379/0 GATEFORGE_REQUIRE_REDIS=1 \
 docker stop gateforge-test-redis
 ```
 
-Use a disposable Redis server. Tests isolate bucket keys by prefix, exercise script-cache reload, and create and remove a temporary ACL identity. GitHub Actions runs the suite on Python 3.11 and 3.12 with Redis and runs a separate default-install job. The Compose smoke test below starts a disposable project on loopback, stops and restarts a demo upstream, and verifies a shared Redis quota across two gateway containers.
+Use a disposable Redis server. Tests isolate bucket keys by prefix, exercise script-cache reload, and create and remove a temporary ACL identity. GitHub Actions runs the suite on Python 3.11 and 3.12 with Redis and runs a separate default-install job. The Compose smoke test below starts a disposable project on loopback and checks health-based routing, caching with invalidation and a cache outage, circuit breaking and recovery, and a shared Redis quota across two gateway containers.
 
 ```bash
 python3 tests/compose_smoke.py
 ```
 
-See the [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), learning notes for [Phase 1](docs/learning/phase-01.md), [Phase 2](docs/learning/phase-02.md), and [Phase 3](docs/learning/phase-03.md), and the [changelog](CHANGELOG.md).
+See the [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), learning notes for [Phase 1](docs/learning/phase-01.md), [Phase 2](docs/learning/phase-02.md), [Phase 3](docs/learning/phase-03.md), and [Phase 4](docs/learning/phase-04.md), and the [changelog](CHANGELOG.md).

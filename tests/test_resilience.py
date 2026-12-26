@@ -239,3 +239,22 @@ class ResilienceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(inflight)
         self.assertFalse(inflight)
         self.assertTrue(app.state.client.is_closed)
+
+    async def test_unexpected_probe_error_does_not_stop_monitoring_or_the_gateway(self):
+        probes = []
+
+        async def reply(request):
+            if request.url.path.endswith("/health"):
+                probes.append(request.url.host)
+                if request.url.host == "first.test":
+                    raise RuntimeError("probe bug with a private detail")
+                return httpx.Response(200)
+            return httpx.Response(200, stream=httpx.ByteStream(b"ok"))
+
+        with self.assertLogs("gateforge.health", "WARNING") as logs:
+            client = await self.start(reply, health={"interval": 0.1, "failure_threshold": 1})
+            await wait_until(lambda: not self.backends[0].healthy)
+            await wait_until(lambda: probes.count("first.test") >= 3)
+        self.assertNotIn("private detail", "\n".join(logs.output))
+        self.assertFalse(self.app.state.client.is_closed)
+        self.assertEqual((await client.get(PATH)).status_code, 200)

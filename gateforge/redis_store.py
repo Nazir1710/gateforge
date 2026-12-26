@@ -79,21 +79,26 @@ return reply
 """
 
 
+def create_redis(url: str, *, timeout: float, max_connections: int) -> Redis:
+    """A binary client whose time bounds and no-retry policy URL options cannot override."""
+    try:
+        options = parse_url(url)
+        # URL options ordinarily win over keyword arguments in from_url().
+        options.update(socket_timeout=timeout, socket_connect_timeout=timeout,
+                       retry=Retry(NoBackoff(), 0), retry_on_error=[], retry_on_timeout=False,
+                       max_connections=max_connections, timeout=timeout, decode_responses=False)
+        # A blocking pool queues a burst for a free connection instead of failing it.
+        return Redis.from_pool(BlockingConnectionPool(**options))
+    except (ValueError, TypeError):
+        raise ValueError("Invalid Redis connection configuration") from None
+
+
 class RedisStore:
     def __init__(self, url: str, *, prefix: str = KEY_PREFIX, timeout: float = TIMEOUT,
                  max_connections: int = 32, clock: Callable[[], float] | None = None):
         """``clock`` replaces the Redis server clock and exists for deterministic tests."""
         # No automatic retries: replaying a script whose reply was lost would charge twice.
-        # A blocking pool queues a burst for a free connection instead of failing it.
-        try:
-            options = parse_url(url)
-            # URL options ordinarily win over keyword arguments in from_url().
-            options.update(socket_timeout=timeout, socket_connect_timeout=timeout,
-                           retry=Retry(NoBackoff(), 0), retry_on_error=[], retry_on_timeout=False,
-                           max_connections=max_connections, timeout=timeout)
-            self._redis = Redis.from_pool(BlockingConnectionPool(**options))
-        except (ValueError, TypeError):
-            raise ValueError("Invalid Redis connection configuration") from None
+        self._redis = create_redis(url, timeout=timeout, max_connections=max_connections)
         self._script = self._redis.register_script(CONSUME_SCRIPT)
         self._prefix = prefix
         self._timeout = timeout

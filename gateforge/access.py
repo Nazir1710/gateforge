@@ -60,4 +60,6 @@ class ProxyRoute(APIRoute):
                                     headers={"Retry-After": "1"}) from exc
             if not decision.allowed:
                 raise HTTPException(429, "Rate limit exceeded", headers=decision.headers())
+            # Cache entries in client scope are partitioned by this identity.
+            scope.setdefault("state", {})["client"] = principal.client
             await super().handle(scope, receive, with_rate_limit_headers(send, decision))

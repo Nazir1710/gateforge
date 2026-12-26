@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Phase 4: caching and circuit breakers
+
+Behavior changes:
+
+- Service objects have a circuit breaker by default (5 consecutive failures, 30-second recovery). Set `"circuit_breaker": null` to disable it. URL-string routes are unchanged.
+- Cached services consume `Cache-Control` and `Pragma` on cacheable requests instead of forwarding them.
+- An upstream's `X-GateForge-Cache` header is removed.
+
+Added:
+
+- Opt-in per-service response caching with a byte-bounded LRU or a Redis backend, client or shared scope, TTL, request coalescing, invalidation on writes, and `X-GateForge-Cache`.
+- `/admin/cache` statistics and invalidation for keys marked `admin`, and `keygen --admin`.
+- A circuit breaker per upstream instance with half-open trials, and `503` with `Retry-After` when circuits block every healthy instance.
+- A separate cache Redis, sample cached and breaker services, and caching and breaker checks in the Compose smoke test.
+
+Fixed:
+
+- An unexpected error inside one health probe cancelled the lifespan task group and closed the upstream HTTP client, so every proxy request answered `500` while `/health` stayed `200`. The probe now records a failure and continues.
+
 ### Phase 3 · upstream resilience
 
 - Added service pools with round robin, smooth weighted round robin, and least active requests. Existing URL-string routes still work.

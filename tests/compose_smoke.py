@@ -17,11 +17,11 @@ def command(*args, env=None, capture=False, check=True):
     return result.stdout.strip() if capture else None
 
 
-def request(address, path, key=None):
+def request(address, path, key=None, method="GET"):
     opener = build_opener(ProxyHandler({}))
     headers = {"X-API-Key": key} if key else {}
     try:
-        response = opener.open(Request(f"http://{address}{path}", headers=headers), timeout=2)
+        response = opener.open(Request(f"http://{address}{path}", headers=headers, method=method), timeout=2)
     except HTTPError as exc:
         response = exc
     with response:
@@ -29,7 +29,7 @@ def request(address, path, key=None):
 
 
 def until(check):
-    deadline = time.monotonic() + 6
+    deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         try:
             if check():
@@ -38,6 +38,53 @@ def until(check):
             pass
         time.sleep(0.25)
     raise AssertionError("Service did not reach expected state before the smoke-test deadline")
+
+
+def check_cache(compose, primary, secondary, key, admin):
+    def get(address=primary):
+        status, headers = request(address, "/proxy/catalog/echo", key)
+        assert status == 200, status
+        return headers.get("X-GateForge-Cache"), headers.get("X-Demo-Sequence"), headers.get("X-Demo-Instance")
+
+    state, *origin = get()
+    assert state == "MISS", state
+    assert get() == ("HIT", *origin)
+    assert get(secondary) == ("HIT", *origin), "the second gateway should share the Redis cache"
+
+    assert request(primary, "/proxy/catalog/echo", key, "POST")[0] == 200
+    assert get(secondary)[0] == "MISS", "a write through one gateway should invalidate for both"
+
+    assert request(primary, "/admin/cache", key)[0] == 403
+    assert request(primary, "/admin/cache", admin)[0] == 200
+    assert request(primary, "/admin/cache/catalog", admin, "DELETE")[0] == 204
+    assert get()[0] == "MISS"
+
+    compose("stop", "cache-redis")
+    assert get()[0] == "BYPASS"
+    status, headers = request(primary, "/proxy/catalog/echo", key)
+    assert status == 200 and headers.get("X-RateLimit-Remaining"), "the rate limiter must be unaffected"
+    compose("start", "cache-redis")
+    until(lambda: get()[0] == "HIT")
+
+
+def check_breaker(compose, primary, key):
+    def call(path):
+        status, headers = request(primary, f"/proxy/resilient/{path}", key)
+        return status, headers.get("X-Demo-Instance")
+
+    # Instance a answers 503 on this path; after two such replies its circuit opens.
+    first = [call("flaky") for _ in range(4)]
+    assert [status for status, _ in first].count(503) == 2, first
+    assert [call("flaky") for _ in range(4)] == [(200, "b")] * 4
+
+    # After the recovery timeout a successful trial closes the circuit.
+    until(lambda: call("echo") == (200, "a"))
+
+    # Refused connections fail over for GET while they open the circuit again.
+    compose("stop", "upstream")
+    assert [call("echo") for _ in range(6)] == [(200, "b")] * 6
+    compose("start", "upstream")
+    until(lambda: call("echo") == (200, "a"))
 
 
 def main():
@@ -55,10 +102,13 @@ def main():
         compose("config", "--quiet")
         compose("build")
         credentials = [json.loads(compose("run", "--rm", "-T", "--no-deps", "gateway", "python", "-m",
-                                          "gateforge.keygen", "--client", client, "--service", "demo", capture=True))
-                       for client in ("routing", "distributed")]
+                                          "gateforge.keygen", "--client", client, *grants, capture=True))
+                       for client, grants in (
+                           ("routing", ("--service", "demo")), ("distributed", ("--service", "demo")),
+                           ("caching", ("--service", "catalog")), ("breaking", ("--service", "resilient")),
+                           ("operator", ("--admin",)))]
         env["GATEFORGE_API_KEYS"] = json.dumps([credential["record"] for credential in credentials])
-        routing, distributed = (credential["api_key"] for credential in credentials)
+        routing, distributed, caching, breaking, operator = (item["api_key"] for item in credentials)
         compose("up", "--wait", "--wait-timeout", "45")
         primary = compose("port", "gateway", "8000", capture=True)
         assert request(primary, "/health")[0] == 200
@@ -83,12 +133,15 @@ def main():
         replica = compose("run", "--rm", "-d", "--no-deps", "--publish", "127.0.0.1::8000", "gateway", capture=True)
         secondary = command("docker", "port", replica, "8000/tcp", capture=True)
         until(lambda: request(secondary, "/health")[0] == 200)
+        check_cache(compose, primary, secondary, caching, operator)
+        check_breaker(compose, primary, breaking)
         for index in range(CAPACITY):
             address = (primary, secondary)[index % 2]
             assert request(address, "/proxy/demo/echo", distributed)[0] == 200
         for address in (primary, secondary):
             assert request(address, "/proxy/demo/echo", distributed)[0] == 429
-        print("Compose smoke passed: both backends, stop and recovery, and a shared Redis quota across two gateways")
+        print("Compose smoke passed: health-based routing and recovery, shared cache with invalidation and "
+              "outage bypass, circuit breaking and recovery, and a shared Redis quota across two gateways")
     finally:
         if replica:
             command("docker", "stop", replica, check=False)

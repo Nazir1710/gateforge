@@ -12,14 +12,20 @@ from gateforge.config import load_api_keys
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m gateforge.keygen", description=__doc__)
     parser.add_argument("--client", required=True, help="client name; its keys share one rate limit")
-    parser.add_argument("--service", required=True, action="append",
+    parser.add_argument("--service", action="append", default=[],
                         help="service this key may call (repeatable; '*' allows every service)")
+    parser.add_argument("--admin", action="store_true",
+                        help="allow cache statistics and invalidation under /admin")
     parser.add_argument("--expires-days", type=int, help="lifetime in days; omit for no expiry")
     args = parser.parse_args(argv)
+    if not args.service and not args.admin:
+        parser.error("give at least one --service, or --admin")
 
     key_id, api_key = generate_key()
     record = {"id": key_id, "client": args.client, "hash": f"sha256:{hash_key(api_key).hex()}",
               "services": args.service}
+    if args.admin:
+        record["admin"] = True
     try:
         if args.expires_days is not None:
             if args.expires_days <= 0:
