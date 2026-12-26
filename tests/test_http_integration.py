@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import httpx
 import uvicorn
+from support import make_key
 
 from examples.upstream import app as demo_app
 from gateforge.main import create_app
@@ -42,11 +43,13 @@ class HTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await demo_app(scope, receive, send)
 
         async with serve_locally(sample) as upstream:
-            app = create_app({"demo": upstream})
+            api_key, record = make_key(services=("demo",))
+            app = create_app({"demo": upstream}, api_keys=[record])
             with patch.dict("os.environ", {"HTTP_PROXY": "http://127.0.0.1:1", "NO_PROXY": ""}):
                 async with serve_locally(app) as gateway:
                     pooled_client = app.state.client
-                    async with httpx.AsyncClient(base_url=gateway, trust_env=False) as client:
+                    async with httpx.AsyncClient(base_url=gateway, trust_env=False,
+                                                 headers={"X-API-Key": api_key}) as client:
                         self.assertEqual((await client.get("/health")).json()["status"], "ok")
                         response = await client.post("/proxy/demo/echo?x=1&x=2", content=b"hello")
                         self.assertEqual(response.status_code, 200)

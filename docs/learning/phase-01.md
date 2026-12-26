@@ -8,7 +8,7 @@ GateForge exposes a service-name based reverse proxy. The caller chooses a confi
 | --- | --- |
 | [`load_routes()` and `parse_upstream()`](../../gateforge/config.py) | Load the environment or an explicit test mapping, validate it at app construction, and store parsed `httpx.URL` values. Validate the original base path before HTTPX can normalize it. |
 | [`create_app()`](../../gateforge/main.py) | Register liveness and proxy routes. Own the HTTPX client and admission semaphore through the FastAPI lifespan. Assign each proxy method a unique OpenAPI operation. |
-| [`ProxyRoute.handle()`](../../gateforge/proxy.py) | Reject unsupported methods with a complete `Allow` header and enforce the per-worker concurrency ceiling through downstream response delivery. |
+| [`ProxyRoute.handle()`](../../gateforge/access.py) | Reject unsupported methods with a complete `Allow` header and enforce the per-worker concurrency ceiling through downstream response delivery. [Phase 2](phase-02.md) moved it from `proxy.py` and added access checks. |
 | [`forward()` and `read_body()`](../../gateforge/proxy.py) | Select the validated destination, validate and encode the suffix, preserve query bytes, read the limited body, and translate transport failures into gateway status codes. |
 | [`filter_headers()` and `request_headers()`](../../gateforge/proxy.py) | Drop hop-by-hop and `Connection`-nominated fields. Use a raw list to preserve duplicate end-to-end fields. Remove incoming forwarding and host metadata at the trust boundary. |
 | [`relay_response()`](../../gateforge/proxy.py) | Read bounded wire bytes, regenerate framing, preserve valid representation lengths for `HEAD` and `304`, and return the upstream status. |

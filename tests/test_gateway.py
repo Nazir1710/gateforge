@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import httpx
+from support import UNLIMITED, make_key
 
 from gateforge.main import create_app
 from gateforge.proxy import MAX_BODY, MAX_RESPONSE
@@ -33,13 +34,17 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.requests = []
         self.reply = self.echo
+        api_key, record = make_key()
+        self.auth = {"X-API-Key": api_key}
         self.app = create_app({"demo": "http://example.test/base%20path/"},
-                              httpx.MockTransport(self.upstream))
+                              httpx.MockTransport(self.upstream),
+                              api_keys=[record], rate_limit=UNLIMITED)
         # A single slot makes admission and release deterministic in tests.
         with patch("gateforge.main.MAX_IN_FLIGHT", 1):
             await self.enterAsyncContext(self.app.router.lifespan_context(self.app))
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=self.app), base_url="http://gateway.test",
+            headers=self.auth,
         ))
 
     async def upstream(self, request):
@@ -210,7 +215,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             await self.app(scope, disconnect, send)
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=disconnecting_app),
-                                     base_url="http://gateway.test") as client:
+                                     base_url="http://gateway.test", headers=self.auth) as client:
             response = await client.post(PROXY)
         self.assertEqual(response.status_code, 400)
         self.assertEqual(self.requests, [])
@@ -329,7 +334,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             await self.app(scope, receive, delayed_send)
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=slow_client_app),
-                                     base_url="http://gateway.test") as slow_client:
+                                     base_url="http://gateway.test", headers=self.auth) as slow_client:
             pending = asyncio.create_task(slow_client.get(PROXY))
             try:
                 await asyncio.wait_for(sending.wait(), timeout=2)
