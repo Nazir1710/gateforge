@@ -247,7 +247,8 @@ class HealthInteractionTests(BreakerTestCase):
         client = await self.start(("a",), health={"interval": 0.1, "failure_threshold": 100}, threshold=1)
         self.behaviour["a.test"] = 503
         await client.get(PATH)
-        await asyncio.sleep(0.35)  # Several successful probes.
+        probes = self.app.state.metrics.events["health_checks_total"]
+        await self.wait_until(lambda: probes["demo", "backend-1", "success"] >= 3)
         self.assertEqual((self.backends[0].healthy, self.states), (True, [OPEN]))
         self.assertEqual((await client.get(PATH)).json(), {"detail": "Upstream circuit open"})
 

@@ -70,10 +70,13 @@ class CacheTestCase(unittest.IsolatedAsyncioTestCase):
     def stats(self, service="demo"):
         return vars(self.app.state.cache.stats[service])
 
-    async def wait_for_requests(self, count):
+    async def wait_until(self, predicate):
         async with asyncio.timeout(3):
-            while len(self.requests) < count:
+            while not predicate():
                 await asyncio.sleep(0.01)
+
+    async def wait_for_requests(self, count):
+        await self.wait_until(lambda: len(self.requests) >= count)
 
 
 class HitAndMissTests(CacheTestCase):
@@ -287,8 +290,10 @@ class StampedeTests(CacheTestCase):
     async def concurrent(self, client, count=8, *, expect):
         self.release = asyncio.Event()
         tasks = [asyncio.create_task(client.get(PATH)) for _ in range(count)]
+        # A request joins the flight in the same step that counts its miss, so once all are
+        # counted each one is either waiting or has its own upstream request on the way.
+        await self.wait_until(lambda: self.stats()["misses"] == count)
         await self.wait_for_requests(expect)
-        await asyncio.sleep(0.05)  # Give any further request the chance to reach upstream.
         arrived = len(self.requests)
         self.release.set()
         return arrived, await asyncio.gather(*tasks)
@@ -329,9 +334,9 @@ class StampedeTests(CacheTestCase):
         leader = asyncio.create_task(client.get(PATH))
         await self.wait_for_requests(1)
         quitter, patient = (asyncio.create_task(client.get(PATH)) for _ in range(2))
-        await asyncio.sleep(0.05)
+        await self.wait_until(lambda: self.stats()["misses"] == 3)  # Both are now waiting.
         quitter.cancel()
-        await asyncio.sleep(0.01)
+        await asyncio.wait([quitter])
         self.assertFalse(patient.done())
         leader.cancel()
         await self.wait_for_requests(2)

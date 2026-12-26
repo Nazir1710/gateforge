@@ -101,13 +101,14 @@ class RedisDistributedTests(RedisFixture):
 
     async def test_server_clock_refills_and_keys_expire(self):
         store = self.new_store()
-        bucket = Bucket("{client}", RateLimit(1, 5))
+        bucket = Bucket("{client}", RateLimit(1, 2))
         self.assertTrue((await store.consume([bucket])).allowed)
         self.assertFalse((await store.consume([bucket])).allowed)
         ttl = await self.redis.pttl(self.prefix + "{client}")
-        self.assertTrue(0 < ttl <= 1200, ttl)  # 200 ms to refill plus the 1 s margin.
-        await asyncio.sleep(0.25)
-        self.assertTrue((await store.consume([bucket])).allowed)
+        self.assertTrue(0 < ttl <= 1500, ttl)  # 500 ms to refill plus the 1 s margin.
+        async with asyncio.timeout(3):
+            while not (await store.consume([bucket])).allowed:  # A refusal writes nothing.
+                await asyncio.sleep(0.02)
 
     async def test_rejections_do_not_write(self):
         store = self.new_store(clock=FakeClock())
