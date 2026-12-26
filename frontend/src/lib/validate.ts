@@ -2,7 +2,8 @@
 import type { ProxyRequest } from "../api/source";
 
 export const MAX_BODY_CHARS = 64 * 1024;
-const SERVICE = /^[A-Za-z0-9_-]{1,64}$/;
+// The gateway's own rule (SERVICE_NAME in gateforge/config.py), which sets no length limit.
+const SERVICE = /^[A-Za-z0-9_-]+$/;
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
 // Characters the gateway refuses in a decoded path, plus those that would change the URL's meaning.

@@ -5,6 +5,7 @@
 ### Pre-release review
 
 - Fixed the dashboard for services named like built-in object properties. `constructor` or `toString` broke pages, and `__proto__` wrote onto `Object.prototype`.
+- The dashboard accepts service names of any length, matching the gateway. It refused names over 64 characters.
 
 ### Release readiness
 
