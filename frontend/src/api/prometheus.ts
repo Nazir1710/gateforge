@@ -23,13 +23,25 @@ export interface Transition {
   count: number;
 }
 
+export interface ProbeCounts {
+  success: number;
+  failure: number;
+}
+
+export interface FailoverCounts {
+  attempted: number;
+  succeeded: number;
+  failed: number;
+}
+
+/** Keyed by configured names, so these are Maps: "constructor" and "__proto__" are valid service names. */
 export interface MetricsSummary {
   /** Proxied request durations by service. */
-  latency: Record<string, Histogram>;
+  latency: Map<string, Histogram>;
   /** Keyed by `service/upstream`. */
-  healthChecks: Record<string, { success: number; failure: number }>;
+  healthChecks: Map<string, ProbeCounts>;
   transitions: Transition[];
-  failovers: Record<string, { attempted: number; succeeded: number; failed: number }>;
+  failovers: Map<string, FailoverCounts>;
 }
 
 const LINE = /^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s+(\S+)\s*$/;
@@ -54,9 +66,9 @@ export function parseSamples(text: string): Sample[] {
 }
 
 export function summarizeMetrics(text: string): MetricsSummary {
-  const summary: MetricsSummary = { latency: {}, healthChecks: {}, transitions: [], failovers: {} };
-  const cumulative: Record<string, [number, number][]> = {};
-  const sums: Record<string, number> = {};
+  const summary: MetricsSummary = { latency: new Map(), healthChecks: new Map(), transitions: [], failovers: new Map() };
+  const cumulative = new Map<string, [number, number][]>();
+  const sums = new Map<string, number>();
 
   for (const { name, labels, value } of parseSamples(text)) {
     // An empty service is traffic outside the proxy routes, such as this dashboard's own calls.
@@ -64,31 +76,36 @@ export function summarizeMetrics(text: string): MetricsSummary {
     if (!service) continue;
     if (name === "gateforge_http_request_duration_seconds_bucket") {
       const bound = labels.le === "+Inf" ? Infinity : Number(labels.le);
-      (cumulative[service] ??= []).push([bound, value]);
+      const buckets = cumulative.get(service) ?? [];
+      cumulative.set(service, buckets);
+      buckets.push([bound, value]);
     } else if (name === "gateforge_http_request_duration_seconds_sum") {
-      sums[service] = value;
+      sums.set(service, value);
     } else if (name === "gateforge_health_checks_total") {
-      const entry = (summary.healthChecks[`${service}/${labels.upstream}`] ??= { success: 0, failure: 0 });
+      const instance = `${service}/${labels.upstream}`;
+      const entry = summary.healthChecks.get(instance) ?? { success: 0, failure: 0 };
+      summary.healthChecks.set(instance, entry);
       if (labels.result === "success" || labels.result === "failure") entry[labels.result] = value;
     } else if (name === "gateforge_circuit_transitions_total") {
       summary.transitions.push({
         service, upstream: labels.upstream ?? "", from: labels.from_state ?? "", to: labels.to_state ?? "", count: value,
       });
     } else if (name === "gateforge_failover_total") {
-      const entry = (summary.failovers[service] ??= { attempted: 0, succeeded: 0, failed: 0 });
+      const entry = summary.failovers.get(service) ?? { attempted: 0, succeeded: 0, failed: 0 };
+      summary.failovers.set(service, entry);
       const result = labels.result;
       if (result === "attempted" || result === "succeeded" || result === "failed") entry[result] = value;
     }
   }
 
-  for (const [service, buckets] of Object.entries(cumulative)) {
+  for (const [service, buckets] of cumulative) {
     buckets.sort((a, b) => a[0] - b[0]);
-    summary.latency[service] = {
+    summary.latency.set(service, {
       bounds: buckets.map(([bound]) => bound),
       counts: buckets.map(([, total], index) => total - (buckets[index - 1]?.[1] ?? 0)),
       count: buckets.at(-1)?.[1] ?? 0,
-      sum: sums[service] ?? 0,
-    };
+      sum: sums.get(service) ?? 0,
+    });
   }
   return summary;
 }

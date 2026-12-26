@@ -12,7 +12,7 @@ function Body({ snapshot }: { snapshot: Snapshot }) {
   return (
     <div className="grid gap-4 xl:grid-cols-2">
       {snapshot.services.map((service) => {
-        const histogram = snapshot.metrics.latency[service.service] ?? null;
+        const histogram = snapshot.metrics.latency.get(service.service) ?? null;
         const facts: [string, string][] = [
           ["Requests", count(service.requests.completed)],
           ["5xx errors", count(service.requests.errors)],

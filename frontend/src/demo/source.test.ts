@@ -63,6 +63,12 @@ describe("DemoSource", () => {
     expect((await source.send(get("orders"))).status).toBe(200);
   });
 
+  it.each(["constructor", "__proto__", "toString", "hasOwnProperty"])("does not mistake %s for a sample service", async (name) => {
+    const { source } = clocked();
+    await expect(source.send(get(name))).rejects.toThrow("sample has only");
+    await expect(source.invalidate(name)).rejects.toThrow("no cache");
+  });
+
   it("is restricted to its sample services and methods", async () => {
     const { source } = clocked();
     await expect(source.send(get("internal"))).rejects.toThrow("sample has only");

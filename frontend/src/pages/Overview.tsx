@@ -41,7 +41,7 @@ function PublicStatus() {
 }
 
 function Latency({ snapshot }: { snapshot: Snapshot }) {
-  const merged = mergeHistograms(Object.values(snapshot.metrics.latency));
+  const merged = mergeHistograms([...snapshot.metrics.latency.values()]);
   const data = merged?.bounds.map((bound, index) => ({
     bound: Number.isFinite(bound) ? `≤${duration(bound)}` : "more",
     requests: merged.counts[index] ?? 0,
@@ -59,7 +59,7 @@ function Body({ snapshot }: { snapshot: Snapshot }) {
   const { traffic, error } = useDashboard();
   const { overview, services, metrics } = snapshot;
   const total = proxied(snapshot);
-  const merged = mergeHistograms(Object.values(metrics.latency));
+  const merged = mergeHistograms([...metrics.latency.values()]);
   const classes: StatusClass[] = ["2xx", "3xx", "4xx", "5xx"];
 
   return (
