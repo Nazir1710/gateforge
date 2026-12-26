@@ -1,18 +1,18 @@
 """Load and validate trusted configuration before serving requests."""
 
 import json
-import math
 import os
 import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
 from gateforge.auth import ALL_SERVICES, KeyRecord
+from gateforge.balancing import STRATEGIES, HealthConfig, InstanceConfig, ServiceConfig
 from gateforge.ratelimit import RateLimit
 
 DEFAULT_UPSTREAMS = '{"demo":"http://127.0.0.1:8001"}'
@@ -69,21 +69,82 @@ def parse_upstream(base: str) -> httpx.URL:
     return url
 
 
-def load_routes(routes: dict[str, str] | None = None) -> dict[str, httpx.URL]:
+def upstream_url(base: httpx.URL, suffix: str, query: bytes = b"") -> httpx.URL:
+    return base.copy_with(path=base.raw_path.decode("ascii").rstrip("/") + "/" + quote(suffix, safe="/"),
+                          query=query or None)
+
+
+def parse_health_check(raw: object) -> HealthConfig | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {"path", "interval", "timeout", "failure_threshold", "recovery_threshold"}:
+        raise ValueError("Invalid health_check fields")
+    config = HealthConfig(**raw)
+    if (not isinstance(config.path, str) or not config.path.startswith("/")
+            or any(char in config.path for char in "?#") or not is_safe_relative_path(config.path[1:])):
+        raise ValueError("health_check path must be a safe path starting with '/'")
+    for name in ("interval", "timeout"):
+        value = getattr(config, name)
+        if type(value) not in (int, float) or not 0.1 <= value <= 3600:
+            raise ValueError(f"health_check {name} must be 0.1 to 3600 seconds")
+    for name in ("failure_threshold", "recovery_threshold"):
+        value = getattr(config, name)
+        if type(value) is not int or not 1 <= value <= 100:
+            raise ValueError(f"health_check {name} must be an integer from 1 to 100")
+    return config
+
+
+def parse_service(raw: object) -> ServiceConfig:
+    if isinstance(raw, str):
+        return ServiceConfig((InstanceConfig(parse_upstream(raw)),))
+    if not isinstance(raw, dict) or set(raw) - {"instances", "strategy", "health_check"}:
+        raise ValueError("Expected an upstream URL or service settings with instances, strategy and health_check")
+    strategy = raw.get("strategy", "round_robin")
+    if not isinstance(strategy, str) or strategy not in STRATEGIES:
+        raise ValueError("Unknown strategy. Choose round_robin, weighted_round_robin or least_active")
+    entries = raw.get("instances")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("instances must be a non-empty list")
+    health = parse_health_check(raw.get("health_check", {}))
+    instances = []
+    destinations = set()
+    for entry in entries:
+        if isinstance(entry, str):
+            entry = {"url": entry}
+        if not isinstance(entry, dict) or "url" not in entry or set(entry) - {"url", "weight"}:
+            raise ValueError("An instance must provide a URL and can set a weight")
+        weight = entry.get("weight", 1)
+        if type(weight) is not int or not 1 <= weight <= 1000:
+            raise ValueError("Instance weight must be an integer from 1 to 1000")
+        base = parse_upstream(entry["url"])
+        try:
+            normalized = upstream_url(base, "")
+            if health is not None:
+                upstream_url(base, health.path[1:])
+        except (httpx.InvalidURL, UnicodeError):
+            raise ValueError("Invalid health check or upstream path") from None
+        if normalized in destinations:
+            raise ValueError("Duplicate instance URL")
+        destinations.add(normalized)
+        instances.append(InstanceConfig(base, weight))
+    return ServiceConfig(tuple(instances), strategy, health)
+
+
+def load_routes(routes: dict[str, object] | None = None) -> dict[str, ServiceConfig]:
     if routes is None:
         try:
-            routes = json.loads(os.getenv("GATEFORGE_UPSTREAMS", DEFAULT_UPSTREAMS))
-        except json.JSONDecodeError:
-            raise ValueError("GATEFORGE_UPSTREAMS must be a JSON object") from None
+            routes = parse_json("GATEFORGE_UPSTREAMS", os.getenv("GATEFORGE_UPSTREAMS", DEFAULT_UPSTREAMS))
+        except ValueError:
+            raise ValueError("GATEFORGE_UPSTREAMS must be a JSON object without duplicate fields") from None
     if not isinstance(routes, dict):
         raise ValueError("GATEFORGE_UPSTREAMS must be a JSON object")
 
     upstreams = {}
-    for name, base in routes.items():
+    for name, service in routes.items():
         if not isinstance(name, str) or not SERVICE_NAME.fullmatch(name):
             raise ValueError("Invalid service name")
         try:
-            upstreams[name] = parse_upstream(base)
+            upstreams[name] = parse_service(service)
         except ValueError as exc:
             raise ValueError(f"Invalid configuration for service {name!r}. {exc}") from None
     return upstreams
@@ -137,10 +198,10 @@ def parse_key_record(record: object) -> KeyRecord:
     ):
         raise ValueError("has invalid services (a list of service names or '*')")
 
-    expires_at = record.get("expires_at")
-    if expires_at is not None:
+    expires_at = None
+    if "expires_at" in record:
         try:
-            expires_at = parse_expiry(expires_at)
+            expires_at = parse_expiry(record["expires_at"])
         except (ValueError, OverflowError):
             raise ValueError("has an invalid expires_at (ISO 8601 with a time zone)") from None
     revoked = record.get("revoked", False)
@@ -185,7 +246,6 @@ def make_rate_limit(capacity: object, refill_rate: object) -> RateLimit:
         raise ValueError(f"Rate limit capacity must be an integer from 1 to {MAX_CAPACITY}")
     if (
         type(refill_rate) not in (int, float)
-        or not math.isfinite(refill_rate)
         or not 0 < refill_rate <= MAX_REFILL_RATE
         or capacity / refill_rate > MAX_REFILL_SECONDS
     ):
@@ -245,6 +305,12 @@ def load_store_settings() -> StoreSettings:
         _ = parts.port  # Raises for a malformed port.
     except ValueError:
         raise ValueError(error) from None
-    if parts.scheme not in {"redis", "rediss", "unix"} or not (parts.hostname or parts.path):
+    if (
+        parts.scheme not in {"redis", "rediss", "unix"}
+        or (parts.scheme == "unix" and (parts.netloc or not parts.path.startswith("/")))
+        or (parts.scheme != "unix" and (not parts.hostname or parts.port == 0))
+        or "#" in url
+        or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url)
+    ):
         raise ValueError(error)
     return StoreSettings("redis", url)

@@ -6,11 +6,11 @@ GateForge is a backend portfolio project. Each phase should include tests and an
 | --- | --- | --- |
 | 1. Reverse proxy | Implemented | Fixed upstream routing, validated configuration, pooled async HTTP, bounded buffering and deadlines, header and cookie handling, liveness and OpenAPI, regression tests, local Docker sample, and GitHub Actions test matrix. [Phase 1 notes](learning/phase-01.md) |
 | 2. Access policies | Implemented | Hashed API keys with expiry and revocation, per-service authorization, per-client and per-service token buckets in memory or Redis, fail-closed store handling, and a documented error contract. [Phase 2 notes](learning/phase-02.md) |
-| 3. Upstream resilience | Next | Weighted load balancing, upstream health checks, and circuit breakers. |
-| 4. Observability and caching | Planned | Structured logs, Prometheus metrics, explicit cache policy, and load tests. |
+| 3. Upstream resilience | Implemented | Round robin, smooth weighted round robin, least active requests, active and passive health, bounded safe failover, and a multi-upstream Compose smoke test. [Phase 3 notes](learning/phase-03.md) |
+| 4. Observability and caching | Next | Structured logs, Prometheus metrics, explicit cache policy, and load tests. |
 | 5. Release review | Planned | Review deployment, ingress and egress controls, operational documentation, and release verification. Any public demo must use fixed sample upstreams and restricted functionality. |
 
-Phase 3 should keep the Phase 2 order of checks, so that retries or failover never skip authorization or charge a caller twice, and should decide whether health and breaker state is per process or shared.
+Phase 4 can build on per-worker backend health, active request, and TCP connection counters. Record measurements before choosing performance targets. Circuit breakers remain deferred.
 
 ## Deferred from Phase 2
 
@@ -19,4 +19,4 @@ These are not scheduled. Pick them up when a deployment needs them.
 - Reload or a shared store for keys, so revocation does not need a restart.
 - A rate limit shared by all clients of a service, and per-client limit overrides.
 - Limits on unauthenticated traffic, at the ingress or in the gateway.
-- Redis Cluster, Sentinel, TLS, and ACL configurations have not been tested.
+- Redis Cluster, Sentinel, and TLS deployments remain unverified. Redis 7 ACL failure handling is covered by the store tests.

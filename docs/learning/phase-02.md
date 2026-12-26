@@ -107,7 +107,7 @@ replica A: 1 >= 1, write 0        replica B: 1 >= 1, write 0     -> 2 requests f
 | `WATCH` / `MULTI` | Optimistic; retries pile up exactly when a client is hammering one key |
 | **Lua script** | One round trip; Redis runs nothing else meanwhile. Scripts must stay short |
 
-Atomic here means no interleaving. Redis does **not** roll back writes if a script fails halfway, so the script reads and decides for all buckets before writing any.
+Atomic here means no interleaving. Redis does **not** roll back writes if a script fails halfway. The Phase 3 audit added a preflight that checks stored values and Redis 7 write permissions for every affected key before any write. The existing Redis keys and hash fields remain compatible across the upgrade.
 
 The same all-or-nothing rule covers two buckets: if the service bucket is empty, the client bucket is not charged.
 
@@ -133,7 +133,7 @@ With per-process buckets, N replicas allow about N times the limit. Sharing stat
 
 Fail closed makes Redis part of the request path's availability. That is the deliberate cost. Supporting decisions:
 
-- A 0.5-second bound on the whole store call, so a hung Redis does not hold slots indefinitely.
+- A 0.5-second bound on the whole store call, so a hung Redis does not hold slots indefinitely. Store-owned timeouts, pool limits, and retry settings take precedence over Redis URL options.
 - No automatic retry: if the reply is lost after the script ran, a retry would charge twice.
 - A blocking connection pool, so a burst waits briefly instead of failing immediately.
 - redis-py 5.0.2 or newer: with 5.0.1, the test against an unresponsive server hung past its deadline because cancelling a connection attempt deadlocked the blocking pool.

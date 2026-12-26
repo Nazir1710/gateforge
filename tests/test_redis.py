@@ -8,6 +8,7 @@ import os
 import socket
 import unittest
 import uuid
+from unittest.mock import AsyncMock
 
 import httpx
 from support import FakeClock, StoreContract, make_key
@@ -72,6 +73,14 @@ class RedisDistributedTests(RedisFixture):
         results = await asyncio.gather(*(stores[i % 2].consume([bucket]) for i in range(100)))
         self.assertEqual(sum(result.allowed for result in results), 20)
 
+    async def test_concurrent_service_and_client_buckets_commit_together(self):
+        stores = [self.new_store(clock=FakeClock()) for _ in range(2)]
+        client = Bucket("{client}", RateLimit(25, 1))
+        service = Bucket("{client}:service:demo", RateLimit(7, 1))
+        results = await asyncio.gather(*(stores[i % 2].consume([client, service]) for i in range(40)))
+        self.assertEqual(sum(result.allowed for result in results), 7)
+        self.assertEqual((await stores[0].consume([client])).tokens, (17,))
+
     async def test_two_gateway_replicas_enforce_one_limit(self):
         api_key, record = make_key()
         clients = []
@@ -121,9 +130,71 @@ class RedisDistributedTests(RedisFixture):
         with self.assertLogs("gateforge.redis_store", "WARNING"), self.assertRaises(StoreUnavailable):
             await store.consume([Bucket("{client}", RateLimit(1, 1))])
 
+    async def test_invalid_bucket_state_leaves_other_bucket_untouched(self):
+        store = self.new_store(clock=FakeClock())
+        client = Bucket("{client}", RateLimit(2, 1))
+        service = Bucket("{client}:service:demo", RateLimit(1, 1))
+        await self.redis.hset(self.prefix + service.key, "tokens", "0")
+        with self.assertLogs("gateforge.redis_store", "WARNING"), self.assertRaises(StoreUnavailable):
+            await store.consume([client, service])
+        self.assertFalse(await self.redis.exists(self.prefix + client.key))
+
+    async def test_acl_failure_does_not_consume_or_leave_a_bucket_without_ttl(self):
+        from urllib.parse import urlsplit, urlunsplit
+
+        username = f"gateforge-test-{uuid.uuid4().hex}"
+        password = uuid.uuid4().hex
+        await self.redis.acl_setuser(username, enabled=True, passwords=[f"+{password}"],
+                                    keys=[self.prefix + "*"],
+                                    commands=["+evalsha", "+script|load", "+hmget", "+hset", "+pexpire"])
+
+        async def delete_user():
+            await self.redis.acl_deluser(username)
+
+        self.addAsyncCleanup(delete_user)
+        url = urlsplit(REDIS_URL)
+        restricted_url = urlunsplit(url._replace(netloc=f"{username}:{password}@{url.netloc.rsplit('@', 1)[-1]}"))
+        store = RedisStore(restricted_url, prefix=self.prefix, clock=FakeClock())
+        self.addAsyncCleanup(store.aclose)
+        self.assertTrue((await store.consume([Bucket("{warmup}", RateLimit(1, 1))])).allowed)
+        await self.redis.acl_setuser(username, enabled=True, commands=["-pexpire"])
+        with self.assertLogs("gateforge.redis_store", "WARNING"), self.assertRaises(StoreUnavailable):
+            await store.consume([Bucket("{client}", RateLimit(2, 1)),
+                                 Bucket("{client}:service:demo", RateLimit(1, 1))])
+        self.assertFalse(await self.redis.exists(self.prefix + "{client}", self.prefix + "{client}:service:demo"))
+
+    async def test_backward_wall_clock_keeps_consumed_bucket_past_catch_up(self):
+        clock = FakeClock()
+        store = self.new_store(clock=clock)
+        bucket = Bucket("{client}", RateLimit(2, 1))
+        await store.consume([bucket])
+        clock.advance(-10)
+        await store.consume([bucket])
+        self.assertGreater(await self.redis.pttl(self.prefix + bucket.key), 12_000)
+
 
 @needs_client
 class RedisFailureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_url_options_cannot_override_pool_bounds_or_retry_policy(self):
+        store = RedisStore("redis://localhost?socket_timeout=99&socket_connect_timeout=99&timeout=99"
+                           "&max_connections=99&retry=untrusted&retry_on_timeout=1",
+                           timeout=0.2, max_connections=3)
+        self.addAsyncCleanup(store.aclose)
+        pool = store._redis.connection_pool
+        self.assertEqual(pool.max_connections, 3)
+        self.assertEqual(pool.timeout, 0.2)
+        self.assertEqual(pool.connection_kwargs["socket_timeout"], 0.2)
+        self.assertEqual(pool.connection_kwargs["socket_connect_timeout"], 0.2)
+        self.assertFalse(pool.connection_kwargs["retry_on_timeout"])
+
+    async def test_malformed_reply_is_treated_as_unavailable(self):
+        store = RedisStore("redis://localhost")
+        self.addAsyncCleanup(store.aclose)
+        for malformed in (None, [1], [1, b"nan"], [0, b"text"], [2, b"0"]):
+            with self.subTest(reply=malformed), self.assertLogs("gateforge.redis_store", "WARNING"), self.assertRaises(StoreUnavailable):
+                store._script = AsyncMock(return_value=malformed)
+                await store.consume([Bucket("{client}", RateLimit(1, 1))])
+
     async def request_through_gateway(self, redis_url):
         forwarded = []
         api_key, record = make_key()

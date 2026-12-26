@@ -4,7 +4,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import httpx
 from fastapi import APIRouter, FastAPI, Request, Security
@@ -13,10 +13,12 @@ from fastapi.security import APIKeyHeader
 from gateforge import __version__
 from gateforge.access import ProxyRoute
 from gateforge.auth import KEY_HEADER, Authenticator
+from gateforge.balancing import BackendPool
 from gateforge.config import (
     StoreSettings, load_api_keys, load_rate_limit, load_routes, load_service_rate_limits,
-    load_store_settings,
+    load_store_settings, make_rate_limit,
 )
+from gateforge.health import MAX_CONCURRENT_PROBES, monitor_health
 from gateforge.memory_store import MemoryStore
 from gateforge.proxy import MAX_IN_FLIGHT, METHODS, create_client, forward
 from gateforge.ratelimit import RateLimit, RateLimiter, RateLimitStore
@@ -29,7 +31,7 @@ ACCESS_RESPONSES = {
     401: {"description": "Missing, invalid, expired or revoked API key"},
     403: {"description": "The key may not call this service"},
     429: {"description": "Rate limit exceeded; see Retry-After"},
-    503: {"description": "Gateway busy or rate limiter unavailable"},
+    503: {"description": "Gateway busy, rate limiter unavailable or no healthy upstream instances"},
 }
 
 
@@ -44,9 +46,10 @@ def create_store(settings: StoreSettings) -> RateLimitStore:
 
 
 def create_app(
-    routes: dict[str, str] | None = None,
+    routes: dict[str, object] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     *,
+    health_transport: httpx.AsyncBaseTransport | None = None,
     api_keys: list[dict] | None = None,
     rate_limit: RateLimit | None = None,
     service_rate_limits: dict[str, dict] | None = None,
@@ -56,11 +59,12 @@ def create_app(
     """Arguments override the environment.
 
     ``clock`` is the wall clock used for key expiry. An injected ``store`` is closed by
-    its creator.
+    its creator. Tests can pass a separate ``health_transport`` for active probes.
     """
     upstreams = load_routes(routes)
     authenticator = Authenticator(load_api_keys(api_keys), clock)
-    default_limit = rate_limit or load_rate_limit()
+    default_limit = (load_rate_limit() if rate_limit is None else
+                     make_rate_limit(rate_limit.capacity, rate_limit.refill_rate))
     service_limits = load_service_rate_limits(upstreams, service_rate_limits)
     store_settings = None if store is not None else load_store_settings()
 
@@ -70,10 +74,22 @@ def create_app(
             logger.warning("No API keys configured: every proxy request will be rejected")
         active_store = store if store_settings is None else create_store(store_settings)
         try:
-            async with create_client(transport) as client:
+            async with AsyncExitStack() as stack:
+                client = await stack.enter_async_context(create_client(transport))
                 app.state.client = client
                 app.state.proxy_slots = asyncio.Semaphore(MAX_IN_FLIGHT)
                 app.state.limiter = RateLimiter(active_store, default_limit, service_limits)
+                app.state.backend_pools = {name: BackendPool(config) for name, config in upstreams.items()}
+                monitored = [backend for pool in app.state.backend_pools.values()
+                             for backend in pool.backends if backend.health_check is not None]
+                if monitored:
+                    if transport is not None and (health_transport is None or health_transport is transport):
+                        probe_client = client
+                    else:
+                        # The normal probe pool cannot take sockets from foreground traffic.
+                        probe_client = await stack.enter_async_context(
+                            create_client(health_transport, max_connections=MAX_CONCURRENT_PROBES))
+                    await stack.enter_async_context(monitor_health(probe_client, monitored))
                 yield
         finally:
             if store_settings is not None:
@@ -88,7 +104,7 @@ def create_app(
         return {"status": "ok", "version": __version__}
 
     async def proxy(request: Request, service: str, path: str):
-        return await forward(request, upstreams.get(service), path)
+        return await forward(request, request.app.state.backend_pools[service], path)
 
     router = APIRouter(route_class=ProxyRoute)
     for method in METHODS:

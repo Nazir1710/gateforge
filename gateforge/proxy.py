@@ -2,13 +2,13 @@
 
 import asyncio
 from http.cookiejar import CookieJar, DefaultCookiePolicy
-from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException, Request, Response
 from starlette.requests import ClientDisconnect
 
-from gateforge.config import is_safe_relative_path
+from gateforge.balancing import BackendPool
+from gateforge.config import is_safe_relative_path, upstream_url
 
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 MAX_BODY = 2 * 1024 * 1024
@@ -16,6 +16,10 @@ MAX_RESPONSE = 4 * 1024 * 1024
 MAX_IN_FLIGHT = 16
 BODY_DEADLINE = 10
 UPSTREAM_DEADLINE = 15
+SAFE_RETRY_METHODS = {"GET", "HEAD", "OPTIONS"}
+CONNECT_FAILURES = (httpx.ConnectError, httpx.ConnectTimeout)
+PASSIVE_FAILURES = (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.WriteTimeout)
+PASSIVE_FAILURE_STATUSES = {502, 503, 504}
 
 HOP_HEADERS = {
     b"connection", b"keep-alive", b"proxy-authenticate", b"proxy-authorization",
@@ -29,12 +33,13 @@ CLIENT_HEADERS_TO_REPLACE = {
 }
 
 
-def create_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+def create_client(transport: httpx.AsyncBaseTransport | None = None, *,
+                  max_connections: int = MAX_IN_FLIGHT) -> httpx.AsyncClient:
     client = httpx.AsyncClient(
         # Forward each caller's Cookie and upstream Set-Cookie without retaining session state.
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=())),
         timeout=httpx.Timeout(10, connect=3, pool=2),
-        limits=httpx.Limits(max_connections=MAX_IN_FLIGHT, max_keepalive_connections=MAX_IN_FLIGHT),
+        limits=httpx.Limits(max_connections=max_connections, max_keepalive_connections=max_connections),
         follow_redirects=False,
         trust_env=False,
         transport=transport,
@@ -97,7 +102,9 @@ async def relay_response(method: str, upstream: httpx.Response) -> Response:
 
     headers = filter_headers(upstream.headers.raw)
     lengths = [value for key, value in headers if key == b"content-length"]
-    headers = [(key, value) for key, value in headers if key not in {b"content-length", b"host"}]
+    # The downstream HTTP server owns these singleton fields. Preserve raw repeated fields elsewhere.
+    headers = [(key, value) for key, value in headers
+               if key not in {b"content-length", b"host", b"date", b"server"}]
 
     body = bytearray()
     if status not in {204, 205, 304} and method != "HEAD":
@@ -121,27 +128,49 @@ async def relay_response(method: str, upstream: httpx.Response) -> Response:
     return response
 
 
-async def forward(request: Request, base: httpx.URL | None, path: str) -> Response:
-    if base is None:
-        raise HTTPException(404, "Unknown service")
+async def forward(request: Request, pool: BackendPool, path: str) -> Response:
     if not is_safe_relative_path(path):
         raise HTTPException(400, "Invalid upstream path")
-
-    try:
-        url = base.copy_with(
-            path=base.raw_path.decode("ascii").rstrip("/") + "/" + quote(path, safe="/"),
-            query=request.scope["query_string"] or None,
-        )
-    except (httpx.InvalidURL, UnicodeError) as exc:
-        raise HTTPException(400, "Invalid upstream path or query") from exc
+    if not pool.has_healthy_backend():
+        raise HTTPException(503, "No healthy upstream instances")
 
     content = await read_body(request)
+    headers = request_headers(request)
+    can_retry = request.method in SAFE_RETRY_METHODS and not content
+    failed_backend = None
+    first_error = None
     try:
         async with asyncio.timeout(UPSTREAM_DEADLINE):
-            async with request.app.state.client.stream(
-                request.method, url, headers=request_headers(request), content=content,
-            ) as upstream:
-                return await relay_response(request.method, upstream)
+            while True:
+                with pool.lease(exclude=failed_backend) as backend:
+                    if backend is None:
+                        if first_error is not None:
+                            raise first_error
+                        raise HTTPException(503, "No healthy upstream instances")
+                    generation = backend.generation
+                    try:
+                        url = upstream_url(backend.config.url, path, request.scope["query_string"])
+                    except (httpx.InvalidURL, UnicodeError) as exc:
+                        raise HTTPException(400, "Invalid upstream path or query") from exc
+                    received_headers = False
+                    try:
+                        async with request.app.state.client.stream(
+                            request.method, url, headers=headers, content=content,
+                            extensions={"trace": backend.trace},
+                        ) as upstream:
+                            received_headers = True
+                            response = await relay_response(request.method, upstream)
+                    except CONNECT_FAILURES as exc:
+                        backend.observe(False, generation)
+                        if can_retry and failed_backend is None and not received_headers:
+                            failed_backend, first_error = backend, exc
+                            continue
+                        raise
+                    except PASSIVE_FAILURES:
+                        backend.observe(False, generation)
+                        raise
+                    backend.observe(response.status_code not in PASSIVE_FAILURE_STATUSES, generation)
+                    return response
     except httpx.PoolTimeout as exc:
         raise HTTPException(503, "Gateway busy") from exc
     except (TimeoutError, httpx.TimeoutException) as exc:

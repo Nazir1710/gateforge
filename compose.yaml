@@ -2,9 +2,11 @@ services:
   gateway:
     build: .
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${GATEFORGE_GATEWAY_PORT-8000}:8000"
     environment:
-      GATEFORGE_UPSTREAMS: '{"demo":"http://upstream:8001"}'
+      GATEFORGE_UPSTREAMS: >-
+        {"demo":{"instances":["http://upstream:8001","http://upstream-b:8001"],"strategy":"round_robin",
+        "health_check":{"path":"/health","interval":0.5,"timeout":0.5,"failure_threshold":1,"recovery_threshold":2}}}
       # Hashed key records from your shell or .env. Empty rejects every proxy request.
       GATEFORGE_API_KEYS: ${GATEFORGE_API_KEYS:-[]}
       GATEFORGE_RATE_LIMIT_BACKEND: redis
@@ -13,8 +15,6 @@ services:
       GATEFORGE_RATE_LIMIT_REFILL_RATE: ${GATEFORGE_RATE_LIMIT_REFILL_RATE:-10}
       GATEFORGE_SERVICE_RATE_LIMITS: ${GATEFORGE_SERVICE_RATE_LIMITS:-{}}
     depends_on:
-      upstream:
-        condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
@@ -28,8 +28,10 @@ services:
       interval: 2s
       timeout: 3s
       retries: 10
-  upstream:
+  upstream: &demo_upstream
     build: .
+    environment:
+      GATEFORGE_DEMO_INSTANCE: a
     command: ["uvicorn", "examples.upstream:app", "--host", "0.0.0.0", "--port", "8001", "--no-proxy-headers"]
     healthcheck:
       test:
@@ -38,10 +40,14 @@ services:
         - -c
         - >-
           import urllib.request;
-          urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8001/echo', timeout=2).close()
+          urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8001/health', timeout=2).close()
       interval: 2s
       timeout: 3s
       retries: 10
+  upstream-b:
+    <<: *demo_upstream
+    environment:
+      GATEFORGE_DEMO_INSTANCE: b
   redis:
     image: redis:7-alpine
     # Reachable only on the Compose network. noeviction matters: evicting a bucket would

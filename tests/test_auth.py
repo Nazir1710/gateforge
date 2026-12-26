@@ -103,7 +103,7 @@ class KeyConfigTests(unittest.TestCase):
             {**record, "client": "with space"}, {**record, "client": "a}:b"},
             {**record, "client": ""}, {**record, "services": "demo"},
             {**record, "services": ["a/b"]}, {**record, "expires_at": "2030-01-01T00:00:00"},
-            {**record, "expires_at": "soon"}, {**record, "expires_at": 1},
+            {**record, "expires_at": "soon"}, {**record, "expires_at": 1}, {**record, "expires_at": None},
         )
         for item in invalid:
             with self.subTest(item=type(item).__name__), self.assertRaises(ValueError) as error:
