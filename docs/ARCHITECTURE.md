@@ -76,7 +76,7 @@ The probe task group checks each configured endpoint with `GET` and accepts `2xx
 
 The proxy allows one alternate for a bodyless `GET`, `HEAD`, or `OPTIONS` if establishment of the first connection failed before a response stream opened. The same upstream deadline wraps both exchanges. HTTP status failures, response reads, protocol errors, and writes can signal health problems. The gateway returns their outcome to the caller without replay. Admission and both quota charges happen once before the request can acquire a backend lease.
 
-HTTPX pools foreground TCP connections by origin. Internal counters record attempts, active exchanges, and completed or failed TCP opens for each instance. HTTPX owns idle socket lifecycle. A reused connection produces no new TCP-open event, and its exchange still counts as a request. `Date` and `Server` come from the downstream HTTP server. The proxy preserves legal repeated end-to-end headers.
+HTTPX pools foreground TCP connections by origin. Per-instance counters record attempts and active exchanges. HTTPX owns the socket lifecycle, so GateForge does not count connections. `Date` and `Server` come from the downstream HTTP server. The proxy preserves legal repeated end-to-end headers.
 
 ## Circuit breakers
 

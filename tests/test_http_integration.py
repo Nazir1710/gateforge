@@ -76,7 +76,7 @@ class HTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(upstream_peers), 2)
                     self.assertEqual(upstream_peers[0], upstream_peers[1])
                     backend, = app.state.backend_pools["demo"].backends
-                    self.assertEqual((backend.request_attempts, backend.tcp_connections_opened), (2, 1))
+                    self.assertEqual(backend.request_attempts, 2)
                     self.assertFalse(pooled_client.is_closed)
             self.assertTrue(pooled_client.is_closed)
 

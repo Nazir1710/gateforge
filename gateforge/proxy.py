@@ -21,12 +21,12 @@ from gateforge.circuit import Permit
 from gateforge.config import is_safe_relative_path, upstream_url
 from gateforge.observability import REQUEST_ID, classify, context, metric
 
-METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 MAX_BODY = 2 * 1024 * 1024
 MAX_RESPONSE = 4 * 1024 * 1024
 MAX_IN_FLIGHT = 16
 BODY_DEADLINE = 10
 UPSTREAM_DEADLINE = 15
+METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 # Read-only by definition: they may be tried again and never invalidate.
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 CONNECT_FAILURES = (httpx.ConnectError, httpx.ConnectTimeout)
@@ -230,7 +230,6 @@ async def attempt(call: Forwarding, backend: Backend, permit: Permit, *, alterna
     try:
         async with request.app.state.client.stream(
             request.method, url, headers=call.headers, content=call.content,
-            extensions={"trace": backend.trace},
         ) as upstream:
             received_headers = True
             failed_status = upstream.status_code in PASSIVE_FAILURE_STATUSES
