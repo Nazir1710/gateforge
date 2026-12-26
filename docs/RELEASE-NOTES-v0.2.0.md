@@ -10,6 +10,8 @@ GateForge's first public source release brings together an asynchronous Python A
 
 Existing URL-string upstream configuration is supported. Every proxy request requires a configured API key. Live deployments need operator-managed TLS, ingress and egress controls, and private administration routes. Rates in the benchmark report describe a bounded local workload.
 
-The loopback acceptance lab covers actual overlapping requests, fail-closed Redis quotas, cache invalidation across gateway replicas, and the offline playground. Failed distributed cache invalidation can leave a stale entry until repair or TTL expiry. The lab's Prometheus target is the primary worker, and the live dashboard reads worker-local analytics.
+Local verification on `f215685` passed 237 backend tests with Redis and 83 frontend unit tests. The loopback acceptance lab exercised overlapping requests, fail-closed Redis quotas, cross-replica invalidation, and the offline playground. The benchmark comparison was recorded on 2026-12-26 UTC and uses short local runs. [Benchmark report](BENCHMARKS.md#v020-release-verification)
+
+GateForge's opt-in cache implements a documented subset of HTTP caching and consumes some request directives locally. The live dashboard needs one worker for coherent readings. A failed distributed invalidation can leave a stale replica entry until repair or TTL expiry. Mixed-policy rolling deployments are unsupported. [Cache directive behavior and rollout guidance](../README.md#request-directives)
 
 See the [quick start](../README.md#quick-start), [manual acceptance guide](MANUAL_TESTING.md), [compatibility notes](../README.md#compatibility-with-phase-1), [changelog](../CHANGELOG.md), and [benchmark report](BENCHMARKS.md).
