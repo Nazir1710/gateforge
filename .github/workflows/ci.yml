@@ -51,3 +51,28 @@ jobs:
           persist-credentials: false
       - run: python3 tests/compose_smoke.py
       - run: python3 tests/monitoring_smoke.py
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The browser test runs a real gateway behind the built dashboard.
+      - run: python -m pip install -e .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run lint && npm run typecheck && npm test
+        working-directory: frontend
+      - run: npm run build && npm run build:demo
+        working-directory: frontend
+      # Uses the Chrome installed on the runner.
+      - run: npm run e2e
+        working-directory: frontend
