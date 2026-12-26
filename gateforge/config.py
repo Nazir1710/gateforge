@@ -13,7 +13,7 @@ import httpx
 
 from gateforge.auth import ALL_SERVICES, KeyRecord
 from gateforge.balancing import STRATEGIES, HealthConfig, InstanceConfig, ServiceConfig
-from gateforge.cache_policy import SCOPES, CacheConfig
+from gateforge.cache_policy import SCOPES, TOKEN, CacheConfig
 from gateforge.circuit import CircuitConfig
 from gateforge.memory_cache import DEFAULT_MAX_BYTES
 from gateforge.ratelimit import RateLimit
@@ -28,7 +28,7 @@ CLIENT_NAME = re.compile(r"[a-zA-Z0-9_.-]{1,64}")
 KEY_ID = re.compile(r"[0-9a-f]{16}")
 KEY_HASH = re.compile(r"sha256:([0-9a-f]{64})")
 REQUIRED_KEY_FIELDS = {"id", "client", "hash", "services"}
-KEY_FIELDS = REQUIRED_KEY_FIELDS | {"expires_at", "revoked", "admin"}
+KEY_FIELDS = REQUIRED_KEY_FIELDS | {"expires_at", "revoked", "admin", "metrics"}
 MAX_CACHE_TTL = 86_400
 MAX_CACHE_ENTRY = 4 * 1024 * 1024
 MAX_CACHE_BYTES = 1024 * 1024 * 1024
@@ -83,7 +83,7 @@ def upstream_url(base: httpx.URL, suffix: str, query: bytes = b"") -> httpx.URL:
 def parse_health_check(raw: object) -> HealthConfig | None:
     if raw is None:
         return None
-    if not isinstance(raw, dict) or set(raw) - {"path", "interval", "timeout", "failure_threshold", "recovery_threshold"}:
+    if not isinstance(raw, dict) or set(raw) - {"path", "interval", "timeout", "failure_threshold", "recovery_threshold", "jitter"}:
         raise ValueError("Invalid health_check fields")
     config = HealthConfig(**raw)
     if (not isinstance(config.path, str) or not config.path.startswith("/")
@@ -97,14 +97,21 @@ def parse_health_check(raw: object) -> HealthConfig | None:
         value = getattr(config, name)
         if type(value) is not int or not 1 <= value <= 100:
             raise ValueError(f"health_check {name} must be an integer from 1 to 100")
+    if type(config.jitter) not in (int, float) or not 0 <= config.jitter <= 0.5:
+        raise ValueError("health_check jitter must be a fraction from 0 to 0.5")
     return config
 
 
 def parse_circuit_breaker(raw: object) -> CircuitConfig | None:
     if raw is None:
         return None
-    if not isinstance(raw, dict) or set(raw) - {"failure_threshold", "recovery_timeout", "half_open_max_requests"}:
+    if not isinstance(raw, dict) or set(raw) - {"failure_threshold", "recovery_timeout", "half_open_max_requests", "failure_statuses"}:
         raise ValueError("Invalid circuit_breaker fields")
+    if "failure_statuses" in raw:
+        statuses = raw["failure_statuses"]
+        if not isinstance(statuses, list) or not all(type(status) is int and 500 <= status <= 599 for status in statuses):
+            raise ValueError("circuit_breaker failure_statuses must be a list of HTTP 5xx statuses")
+        raw = {**raw, "failure_statuses": frozenset(statuses)}
     config = CircuitConfig(**raw)
     if type(config.failure_threshold) is not int or not 1 <= config.failure_threshold <= 100:
         raise ValueError("circuit_breaker failure_threshold must be an integer from 1 to 100")
@@ -118,9 +125,15 @@ def parse_circuit_breaker(raw: object) -> CircuitConfig | None:
 def parse_cache(raw: object) -> CacheConfig | None:
     if raw is None:
         return None
-    if not isinstance(raw, dict) or "ttl" not in raw or set(raw) - {"ttl", "scope", "max_entry_bytes"}:
-        raise ValueError("cache needs ttl and allows only scope and max_entry_bytes besides")
-    config = CacheConfig(**raw)
+    if not isinstance(raw, dict) or "ttl" not in raw or set(raw) - {"ttl", "scope", "max_entry_bytes", "credential_headers"}:
+        raise ValueError("cache needs ttl and allows only scope, max_entry_bytes and credential_headers besides")
+    names = raw.get("credential_headers", [])
+    if not isinstance(names, list) or not all(
+        isinstance(name, str) and name.isascii() and len(name) <= 128 and TOKEN.fullmatch(name.lower())
+        and name.lower() != "x-api-key" for name in names
+    ):
+        raise ValueError("cache credential_headers must list upstream HTTP field names other than X-API-Key")
+    config = CacheConfig(**{**raw, "credential_headers": frozenset(name.lower().encode("ascii") for name in names)})
     if type(config.ttl) not in (int, float) or not 0.1 <= config.ttl <= MAX_CACHE_TTL:
         raise ValueError(f"cache ttl must be 0.1 to {MAX_CACHE_TTL} seconds")
     if config.scope not in SCOPES:
@@ -219,7 +232,7 @@ def parse_key_record(record: object) -> KeyRecord:
     # A misspelled field such as "revokd" must not be silently ignored.
     if set(record) - KEY_FIELDS or REQUIRED_KEY_FIELDS - set(record):
         raise ValueError(
-            "needs id, client, hash and services, and allows only expires_at, revoked and admin besides"
+            "needs id, client, hash and services, and allows only expires_at, revoked, admin and metrics besides"
         )
 
     key_id, client, key_hash, services = (record[name] for name in ("id", "client", "hash", "services"))
@@ -249,9 +262,12 @@ def parse_key_record(record: object) -> KeyRecord:
     admin = record.get("admin", False)
     if not isinstance(admin, bool):
         raise ValueError("has an invalid admin flag (true or false)")
+    metrics = record.get("metrics", False)
+    if not isinstance(metrics, bool):
+        raise ValueError("has an invalid metrics flag (true or false)")
 
     return KeyRecord(key_id, client, bytes.fromhex(matched[1]), frozenset(services),
-                     expires_at, revoked, admin)
+                     expires_at, revoked, admin, metrics)
 
 
 def load_api_keys(records: list[dict] | None = None) -> list[KeyRecord]:

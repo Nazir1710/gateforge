@@ -6,5 +6,6 @@ __pycache__/
 .env.*
 !.env.example
 keys.json
+/monitoring/secrets/
 .pytest_cache/
 .coverage

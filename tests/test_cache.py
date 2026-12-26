@@ -189,6 +189,18 @@ class HitAndMissTests(CacheTestCase):
 
 
 class IsolationTests(CacheTestCase):
+    async def test_default_and_configured_credential_headers_bypass_even_shared_cache(self):
+        client = await self.start({"scope": "shared", "credential_headers": ["X-Catalog-Credential"]})
+        await client.get(PATH)
+        for header in ("x-catalog-credential", "X-Auth-Token", "X-Client-Secret"):
+            for _ in range(2):
+                response = await client.get(PATH, headers={header: "same-credential"})
+                self.assertEqual(response.headers[STATUS], "BYPASS")
+                self.assertEqual(self.requests[-1].headers[header], "same-credential")
+        self.assertEqual(self.stats()["stores"], 1)
+        self.assertEqual(self.stats()["bypasses"], 6)
+        self.assertEqual((await client.get(PATH)).text, "reply 1")
+
     async def test_client_scope_never_shares_between_clients(self):
         one, two = await self.start(clients=("one", "two"))
         first = await one.get(PATH)
@@ -317,7 +329,7 @@ class InvalidationTests(CacheTestCase):
         for suffix, failure, invalidates in (
             ("?status=201", None, True), ("?status=204", None, True), ("?status=303", None, True),
             ("?status=500", None, True), ("?status=503", None, True), ("", httpx.ReadTimeout, True),
-            ("", httpx.ReadError, True), ("?status=400", None, False), ("?status=422", None, False),
+            ("", httpx.ReadError, True), ("?status=400", None, True), ("?status=422", None, True),
             ("", httpx.ConnectError, False), ("", httpx.ConnectTimeout, False),
         ):
             with self.subTest(suffix=suffix, failure=failure):
@@ -419,6 +431,31 @@ class RecoveredInvalidationTests(CacheTestCase):
         store.down = False
         self.assertEqual((await client.get(PATH)).headers[STATUS], "MISS")
 
+    async def test_background_repairs_a_failed_invalidation_without_another_request(self):
+        from gateforge.cache import CacheUnavailable
+        from gateforge.memory_cache import MemoryCache
+
+        class Flaky(MemoryCache):
+            down = False
+            repaired = asyncio.Event()
+
+            async def invalidate(self, service):
+                if self.down:
+                    raise CacheUnavailable
+                await super().invalidate(service)
+                self.repaired.set()
+
+        store = Flaky(clock=self.clock)
+        client = await self.start(cache_store=store)
+        await client.get(PATH)
+        store.down = True
+        self.assertEqual((await client.post("/proxy/demo/item")).status_code, 200)
+        self.assertEqual(self.app.state.cache._dirty, {"demo"})
+        store.down = False
+        await asyncio.wait_for(store.repaired.wait(), 3)
+        self.assertEqual(self.app.state.cache._dirty, set())
+        self.assertEqual(len(store), 0)
+
 
 class CacheSettingsTests(unittest.TestCase):
     def test_service_and_store_settings_are_validated(self):
@@ -427,7 +464,9 @@ class CacheSettingsTests(unittest.TestCase):
         base = {"instances": ["http://a.test"]}
         for cache in (False, {}, {"ttl": 0}, {"ttl": True}, {"ttl": "60"}, {"ttl": 999999},
                       {"ttl": 1, "scope": "public"}, {"ttl": 1, "max_entry_bytes": 0},
-                      {"ttl": 1, "max_entry_bytes": 10**9}, {"ttl": 1, "methods": ["POST"]}):
+                      {"ttl": 1, "max_entry_bytes": 10**9}, {"ttl": 1, "methods": ["POST"]},
+                      *({"ttl": 1, "credential_headers": bad}
+                        for bad in ("text", [42], ["x header"], ["x-é"], ["X-API-KEY"]))):
             with self.subTest(cache=cache), self.assertRaises(ValueError):
                 load_routes({"demo": {**base, "cache": cache}})
         self.assertIsNone(load_routes({"demo": base})["demo"].cache)

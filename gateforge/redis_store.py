@@ -12,6 +12,7 @@ from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
 
 from gateforge.ratelimit import EPSILON, Bucket, Consumption, StoreUnavailable
+from gateforge.observability import safely
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,8 @@ def create_redis(url: str, *, timeout: float, max_connections: int) -> Redis:
 
 class RedisStore:
     def __init__(self, url: str, *, prefix: str = KEY_PREFIX, timeout: float = TIMEOUT,
-                 max_connections: int = 32, clock: Callable[[], float] | None = None):
+                 max_connections: int = 32, clock: Callable[[], float] | None = None,
+                 on_failure: Callable[[str], None] | None = None):
         """``clock`` replaces the Redis server clock and exists for deterministic tests."""
         # No automatic retries: replaying a script whose reply was lost would charge twice.
         self._redis = create_redis(url, timeout=timeout, max_connections=max_connections)
@@ -103,6 +105,7 @@ class RedisStore:
         self._prefix = prefix
         self._timeout = timeout
         self._clock = clock
+        self._on_failure = on_failure
 
     async def consume(self, buckets: Sequence[Bucket]) -> Consumption:
         args = ["" if self._clock is None else round(self._clock() * 1_000_000), EPSILON]
@@ -121,9 +124,22 @@ class RedisStore:
                 raise ValueError("Invalid rate limit token count")
         except (RedisError, OSError, TimeoutError, ValueError, TypeError, OverflowError) as exc:
             # Exception text can contain connection details, so log only its type.
-            logger.warning("Rate limit store unavailable (%s)", type(exc).__name__)
+            safely(logger.warning, "Rate limit store unavailable (%s)", type(exc).__name__)
+            if self._on_failure is not None:
+                safely(self._on_failure, "consume")
             raise StoreUnavailable from exc
         return Consumption(bool(reply[0]), tokens)
+
+    async def ready(self) -> bool:
+        try:
+            async with asyncio.timeout(self._timeout):
+                if await self._redis.ping() is True:
+                    return True
+        except (RedisError, OSError, TimeoutError, TypeError, ValueError):
+            pass
+        if self._on_failure is not None:
+            safely(self._on_failure, "ping")
+        return False
 
     async def aclose(self) -> None:
         await self._redis.aclose()

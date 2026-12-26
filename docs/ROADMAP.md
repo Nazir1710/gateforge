@@ -8,10 +8,10 @@ GateForge is a backend portfolio project. Each phase should include tests and an
 | 2. Access policies | Implemented | Hashed API keys with expiry and revocation, per-service authorization, per-client and per-service token buckets in memory or Redis, fail-closed store handling, and a documented error contract. [Phase 2 notes](learning/phase-02.md) |
 | 3. Upstream resilience | Implemented | Round robin, smooth weighted round robin, least active requests, active and passive health, bounded safe failover, and a multi-upstream Compose smoke test. [Phase 3 notes](learning/phase-03.md) |
 | 4. Caching and circuit breakers | Implemented | Opt-in response caching in memory or Redis with invalidation and request coalescing, and a circuit breaker per upstream instance. [Phase 4 notes](learning/phase-04.md) |
-| 5. Observability | Next | Structured logs, Prometheus metrics, and load tests. |
-| 6. Release review | Planned | Review deployment, ingress and egress controls, operational documentation, and release verification. Any public demo must use fixed sample upstreams and restricted functionality. |
+| 5. Observability | Implemented | Correlated JSON logs, bounded Prometheus metrics, authenticated worker analytics and readiness, optional Grafana stack, and Phase 4 audit fixes. [Phase 5 notes](learning/phase-05.md) |
+| 6. Backend release review | Next | Verify release packaging and hosted CI, review TLS and ingress/egress controls, document self-hosting operations, and measure performance with a reproducible load test. Any public demo must use fixed sample upstreams and restricted functionality. |
 
-Phase 5 can build on per-worker backend health, active request, and TCP connection counters, circuit state transitions, and cache counters. Record measurements before choosing performance targets.
+Phase 6 can use the Phase 5 histogram, health and error counters to define and measure SLIs. Record measurements before choosing performance targets. Distributed tracing, historical analytics APIs, and fleet-wide readiness are deferred.
 
 ## Deferred from Phase 4
 

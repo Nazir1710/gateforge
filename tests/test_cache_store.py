@@ -3,11 +3,13 @@
 import asyncio
 import socket
 import unittest
+from unittest.mock import patch
 
 from support import CacheContract, FakeClock, entry
 from test_redis import RedisFixture, needs_client, needs_server, REDIS_URL
 
-from gateforge.cache import CacheUnavailable
+from gateforge.cache import CacheUnavailable, ResponseCache
+from gateforge.cache_policy import CacheConfig
 from gateforge.memory_cache import ENTRY_OVERHEAD, MemoryCache
 
 try:
@@ -90,6 +92,37 @@ class RedisCacheTests(CacheContract, RedisFixture):
         await other.invalidate("demo")
         self.assertIsNone(await self.get())
 
+    async def test_old_redis_fill_cannot_overwrite_a_new_generation_fill(self):
+        other = self.new_cache()
+        old = await self.store_one()
+        await other.invalidate("demo")
+        current, _ = await other.lookup("demo", "k")
+        self.assertTrue(await other.put("demo", "k", current, entry(b"fresh"), 60))
+        self.assertFalse(await self.cache.put("demo", "k", old, entry(b"old"), 60))
+        self.assertEqual((await self.get()).body, b"fresh")
+
+    async def test_background_rotation_reaches_a_second_redis_cache_client(self):
+        await self.store_one()
+        peer = self.new_cache()
+        cache = ResponseCache(self.cache, {"demo": (CacheConfig(60), "test")})
+        invalidate = self.cache.invalidate
+        recovered = False
+        repaired = asyncio.Event()
+
+        async def intermittent(service):
+            if not recovered:
+                raise CacheUnavailable
+            await invalidate(service)
+            repaired.set()
+
+        with patch.object(self.cache, "invalidate", side_effect=intermittent):
+            async with cache.repair_in_background():
+                self.assertFalse(await cache.invalidate("demo"))
+                self.assertIsNotNone((await peer.lookup("demo", "k"))[1])
+                recovered = True
+                await asyncio.wait_for(repaired.wait(), 4)
+                self.assertIsNone((await peer.lookup("demo", "k"))[1])
+
     async def test_losing_the_generation_key_cannot_revive_old_entries(self):
         await self.store_one()
         await self.redis.delete(self.prefix + "demo:generation")  # As eviction would.
@@ -97,7 +130,8 @@ class RedisCacheTests(CacheContract, RedisFixture):
 
     async def test_corrupt_entries_are_misses(self):
         generation = await self.store_one()
-        for raw in (b"", b"junk", b"\x00\x00\x00\x02{}", encode("another", entry()), b"\xff" * 40):
+        for raw in (b"", b"junk", b"\x00\x00\x00\x02{}", encode("another", entry()), b"\xff" * 40,
+                    encode(generation, entry(stored_at=float("nan")))):
             await self.redis.set(self.prefix + "demo:k", raw)
             with self.subTest(raw=raw[:8]):
                 self.assertIsNone(await self.get())

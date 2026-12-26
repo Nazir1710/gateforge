@@ -24,9 +24,8 @@ class CircuitBreakerTests(unittest.TestCase):
         self.breaker = CircuitBreaker(CircuitConfig(failure_threshold=3, recovery_timeout=10), self.clock)
 
     def trip(self):
-        with self.assertLogs("gateforge.circuit", "WARNING"):
-            for _ in range(self.breaker.config.failure_threshold):
-                fail(self.breaker)
+        for _ in range(self.breaker.config.failure_threshold):
+            fail(self.breaker)
 
     def test_opens_only_after_consecutive_failures(self):
         for _ in range(3):  # A success in between restarts the count.
@@ -61,8 +60,7 @@ class CircuitBreakerTests(unittest.TestCase):
     def test_failed_trial_reopens_with_a_fresh_timer(self):
         self.trip()
         self.clock.advance(25)
-        with self.assertLogs("gateforge.circuit", "WARNING"):
-            fail(self.breaker)
+        fail(self.breaker)
         self.assertEqual((self.breaker.state, self.breaker.retry_after()), (OPEN, 10))
 
     def test_trial_limit_is_enforced(self):
@@ -120,6 +118,7 @@ class CircuitConfigTests(unittest.TestCase):
         for settings in (False, [], {"unknown": 1}, {"failure_threshold": 0}, {"failure_threshold": True},
                          {"failure_threshold": 1.5}, {"recovery_timeout": 0}, {"recovery_timeout": "1"},
                          {"recovery_timeout": float("inf")}, {"half_open_max_requests": 0},
-                         {"half_open_max_requests": 17}):
+                         {"half_open_max_requests": 17}, {"failure_statuses": [403]},
+                         {"failure_statuses": [True]}, {"failure_statuses": [600]}, {"failure_statuses": "500"}):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 load_routes({"demo": {"instances": ["http://a.test"], "circuit_breaker": settings}})

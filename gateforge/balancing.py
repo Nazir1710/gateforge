@@ -25,6 +25,7 @@ class HealthConfig:
     timeout: float = 1
     failure_threshold: int = 2
     recovery_threshold: int = 2
+    jitter: float = 0.2
 
 
 @dataclass(frozen=True)
@@ -50,11 +51,23 @@ class Backend:
     request_attempts: int = 0
     tcp_connections_opened: int = 0
     tcp_connect_failures: int = 0
+    on_probe_result: Callable[[bool], None] | None = None
+    probe_succeeded: bool = False
+
+    @property
+    def identifier(self) -> str:
+        return f"backend-{self.index + 1}"
+
+    @property
+    def circuit_state(self) -> str:
+        return self.breaker.state if self.breaker.config is not None else "disabled"
 
     def observe(self, success: bool, generation: int, *, probe: bool = False) -> None:
         # A request or probe started before a state transition cannot undo it.
         if generation != self.generation:
             return
+        if probe and success:
+            self.probe_succeeded = True
         policy = self.health_check
         if self.healthy:
             self.consecutive_failures = 0 if success else self.consecutive_failures + 1
@@ -149,6 +162,9 @@ class BackendPool:
 
     def has_available_backend(self) -> bool:
         return bool(self._candidates())
+
+    def has_ready_backend(self) -> bool:
+        return any(item.health_check is None or item.probe_succeeded for item in self._candidates())
 
     def retry_after(self) -> float:
         """Seconds until a healthy instance's circuit may accept a trial."""

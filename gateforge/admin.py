@@ -3,17 +3,36 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
 from fastapi.security import APIKeyHeader
 
-from gateforge.auth import KEY_HEADER
+from gateforge.auth import KEY_HEADER, Principal
+from gateforge.observability import classify, metric
+
+
+def authenticate(request: Request, surface: str) -> Principal:
+    principal = request.app.state.authenticator.authenticate(request.headers.getlist(KEY_HEADER))
+    if principal is None:
+        metric(request.scope, "auth_failures_total", surface, "invalid_key")
+        classify(request.scope, "authentication")
+        raise HTTPException(401, "Invalid or missing API key", headers={"WWW-Authenticate": "ApiKey"})
+    return principal
 
 
 def require_admin(request: Request,
                   _: str | None = Security(APIKeyHeader(name=KEY_HEADER, auto_error=False))) -> None:
-    principal = request.app.state.authenticator.authenticate(request.headers.getlist(KEY_HEADER))
-    if principal is None:
-        raise HTTPException(401, "Invalid or missing API key", headers={"WWW-Authenticate": "ApiKey"})
+    principal = authenticate(request, "admin")
     # Access to every service ("*") does not imply this.
     if not principal.admin:
+        metric(request.scope, "auth_failures_total", "admin", "forbidden")
+        classify(request.scope, "authorization")
         raise HTTPException(403, "Administrator access is required")
+
+
+def require_metrics(request: Request,
+                    _: str | None = Security(APIKeyHeader(name=KEY_HEADER, auto_error=False))) -> None:
+    principal = authenticate(request, "metrics")
+    if not (principal.admin or principal.metrics):
+        metric(request.scope, "auth_failures_total", "metrics", "forbidden")
+        classify(request.scope, "authorization")
+        raise HTTPException(403, "Metrics access is required")
 
 
 router = APIRouter(prefix="/admin/cache", dependencies=[Depends(require_admin)], responses={

@@ -165,6 +165,7 @@ class ResilienceTests(unittest.IsolatedAsyncioTestCase):
         data_attempts.clear()
         self.assertEqual([(await client.get(PATH)).status_code for _ in range(4)], [200] * 4)
         self.assertCountEqual(data_attempts, ["second.test"] * 2 + ["third.test"] * 2)
+        await wait_until(lambda: len(probe_paths) == 3)
         self.assertEqual(probe_paths, {"/v1/ready", "/v2/ready", "/v3/ready"})
 
         for name in ready:
