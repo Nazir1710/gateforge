@@ -9,6 +9,7 @@
 - A malformed `Cache-Control` field now keeps a request or response out of the cache. Before, a garbled `no-store` or `private`, such as `ext=1 private`, could be stored.
 - Cache keys now include the service's cache policy, so replicas that share Redis but differ in policy no longer read each other's entries. The first run after upgrading starts with a cold cache. Mixed-policy deployments remain unsupported.
 - Documented that the live dashboard needs a single-worker gateway for coherent readings.
+- Internal: restructured proxy forwarding around a typed result for each upstream attempt, typed the state that request handlers share, and removed TCP connection counters that nothing read. The HTTP API and OpenAPI document are unchanged.
 
 ### Release readiness
 
