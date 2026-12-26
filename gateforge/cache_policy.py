@@ -30,8 +30,12 @@ CREDENTIAL_HEADERS = frozenset({
 # Instructions to the cache itself. The gateway consumes them on cacheable requests, so
 # they are neither forwarded nor part of the key.
 CACHE_DIRECTIVE_HEADERS = {b"cache-control", b"pragma"}
-DIRECTIVE = re.compile(r'([^\s,=]+)\s*(?:=\s*("(?:[^"\\]|\\.)*"|[^,]*))?')
 TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9a-z-]+")
+_TOKEN = r"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+_ARGUMENT = rf'(?:{_TOKEN}|"(?:[^"\\]|\\.)*")'
+# A whole Cache-Control field: comma-separated "name" or "name=argument", empty elements allowed.
+FIELD = re.compile(rf"[ \t,]*(?:{_TOKEN}(?:[ \t]*=[ \t]*{_ARGUMENT})?[ \t]*(?:,[ \t,]*|$))*")
+DIRECTIVE = re.compile(rf"({_TOKEN})(?:[ \t]*=[ \t]*({_ARGUMENT}))?")
 SECONDS = re.compile(r"[0-9]{1,10}")
 
 
@@ -53,12 +57,17 @@ def values(headers: Headers, name: bytes) -> list[str]:
     return [value.decode("latin-1") for key, value in headers if key.lower() == name]
 
 
-def directives(headers: Headers) -> dict[str, list[str]]:
-    """Parse every Cache-Control field into {directive: [argument, ...]}."""
+def directives(headers: Headers) -> dict[str, list[str]] | None:
+    """Parse every Cache-Control field into {directive: [argument, ...]}.
+
+    None if any field is malformed: it might be hiding "no-store" or "private".
+    """
     parsed: dict[str, list[str]] = {}
     for field in values(headers, b"cache-control"):
+        if not FIELD.fullmatch(field):
+            return None
         for name, argument in DIRECTIVE.findall(field):
-            parsed.setdefault(name.lower(), []).append(argument.strip().strip('"'))
+            parsed.setdefault(name.lower(), []).append(argument.strip('"'))
     return parsed
 
 
@@ -78,7 +87,7 @@ def request_policy(method: str, headers: Headers, credential_headers: frozenset[
     if any(value.strip() != "0" for value in values(headers, b"content-length")):
         return None
     control = directives(headers)
-    if "no-store" in control:
+    if control is None or "no-store" in control:
         return None
     # no-cache, only-if-cached, min-fresh and the rest are answered by asking the upstream.
     lookup = not set(control) - {"max-age"} and not any(
@@ -97,8 +106,7 @@ def response_lifetime(status: int, headers: Headers, ttl: float, now: float) -> 
     if status != 200 or names & {b"set-cookie", b"content-range"}:
         return None
     control = directives(headers)
-    # A name that is not a token means the field is malformed, perhaps hiding "private".
-    if set(control) & {"no-store", "private", "no-cache"} or not all(map(TOKEN.fullmatch, control)):
+    if control is None or set(control) & {"no-store", "private", "no-cache"}:
         return None
     if any("*" in value for value in values(headers, b"vary")):
         return None
