@@ -7,6 +7,7 @@
 - Fixed the dashboard for services named like built-in object properties. `constructor` or `toString` broke pages, and `__proto__` wrote onto `Object.prototype`.
 - The dashboard accepts service names of any length, matching the gateway. It refused names over 64 characters.
 - A malformed `Cache-Control` field now keeps a request or response out of the cache. Before, a garbled `no-store` or `private`, such as `ext=1 private`, could be stored.
+- Cache keys now include the service's cache policy, so replicas that share Redis but differ in policy no longer read each other's entries. The first run after upgrading starts with a cold cache. Mixed-policy deployments remain unsupported.
 - Documented that the live dashboard needs a single-worker gateway for coherent readings.
 
 ### Release readiness

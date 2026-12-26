@@ -18,6 +18,7 @@ from gateforge.access import ProxyRoute
 from gateforge.auth import KEY_HEADER, Authenticator
 from gateforge.balancing import BackendPool, ServiceConfig
 from gateforge.cache import CacheStore, ResponseCache
+from gateforge.cache_policy import CacheConfig
 from gateforge.config import (
     CacheSettings, StoreSettings, load_api_keys, load_cache_settings, load_rate_limit, load_routes,
     load_service_rate_limits, load_store_settings, make_rate_limit,
@@ -63,9 +64,14 @@ def create_cache_store(settings: CacheSettings, monotonic: Callable[[], float],
     return RedisCache(settings.redis_url, on_failure=on_failure)
 
 
-def cache_fingerprint(config: ServiceConfig) -> str:
-    # Part of every key, so changing a service's upstreams cannot serve the old ones' replies.
-    return json.dumps(sorted(str(instance.url) for instance in config.instances))
+def cache_fingerprint(upstreams: ServiceConfig, policy: CacheConfig) -> str:
+    # Part of every key: a replica whose upstreams or cache policy differ must not be
+    # served entries that were stored under other rules.
+    return json.dumps([
+        sorted(str(instance.url) for instance in upstreams.instances),
+        float(policy.ttl), policy.scope, policy.max_entry_bytes,
+        sorted(name.decode("ascii") for name in policy.credential_headers),
+    ])
 
 
 def same_redis_server(first: str, second: str) -> bool:
@@ -104,7 +110,7 @@ def create_app(
     service_limits = load_service_rate_limits(upstreams, service_rate_limits)
     store_settings = None if store is not None else load_store_settings()
     cache_settings = None if cache_store is not None else load_cache_settings()
-    cached = {name: (config.cache, cache_fingerprint(config))
+    cached = {name: (config.cache, cache_fingerprint(config, config.cache))
               for name, config in upstreams.items() if config.cache is not None}
     if (cached and store_settings is not None and cache_settings is not None
             and store_settings.redis_url and cache_settings.redis_url

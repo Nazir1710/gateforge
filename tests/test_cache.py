@@ -4,12 +4,15 @@ import asyncio
 import os
 import socket
 import unittest
+import uuid
 from unittest.mock import patch
 
 import httpx
 from support import UNLIMITED, FakeClock, make_key
+from test_redis import REDIS_URL, RedisFixture, needs_server
 
 from gateforge.main import create_app
+from gateforge.memory_cache import MemoryCache
 from gateforge.memory_store import MemoryStore
 from gateforge.ratelimit import RateLimit
 
@@ -493,6 +496,56 @@ class RecoveredInvalidationTests(CacheTestCase):
         await asyncio.wait_for(store.repaired.wait(), 3)
         self.assertEqual(self.app.state.cache._dirty, set())
         self.assertEqual(len(store), 0)
+
+
+class PolicyChangeTests(CacheTestCase):
+    """Two replicas share one store while their cache policy for a service differs."""
+
+    def make_store(self):
+        return MemoryCache(clock=self.clock)
+
+    async def replicas(self, old, new):
+        store = self.make_store()
+        return (await self.start(old, cache_store=store)), (await self.start(new, cache_store=store))
+
+    async def test_equivalent_policies_share_entries(self):
+        old, new = await self.replicas({"ttl": 60, "credential_headers": ["X-A", "x-b"]},
+                                       {"ttl": 60.0, "credential_headers": ["x-b", "x-a"], "scope": "client"})
+        self.assertEqual((await old.get(PATH)).headers[STATUS], "MISS")
+        self.assertEqual((await new.get(PATH)).headers[STATUS], "HIT")
+
+    async def test_a_changed_policy_never_reads_the_other_entries(self):
+        for change in ({"ttl": 5}, {"scope": "shared"}, {"max_entry_bytes": 1000},
+                       {"credential_headers": ["x-tenant"]}):
+            with self.subTest(change=change):
+                old, new = await self.replicas({}, change)
+                first = await old.get(PATH)
+                changed = await new.get(PATH)
+                self.assertEqual(changed.headers[STATUS], "MISS")
+                self.assertEqual((await old.get(PATH)).text, first.text)
+                self.assertEqual((await new.get(PATH)).text, changed.text)
+
+    async def test_a_write_through_either_replica_invalidates_both(self):
+        old, new = await self.replicas({}, {"ttl": 5})
+        for writer in (old, new):
+            await old.get(PATH)
+            await new.get(PATH)
+            await writer.post("/proxy/demo/item")
+            self.assertEqual((await old.get(PATH)).headers[STATUS], "MISS")
+            self.assertEqual((await new.get(PATH)).headers[STATUS], "MISS")
+
+
+@needs_server
+class RedisPolicyChangeTests(PolicyChangeTests, RedisFixture):
+    async def asyncSetUp(self):
+        await RedisFixture.asyncSetUp(self)
+        await PolicyChangeTests.asyncSetUp(self)
+
+    def make_store(self):
+        # A fresh namespace per pair, so subtests do not see each other's entries.
+        store = RedisCache(REDIS_URL, prefix=f"{self.prefix}{uuid.uuid4().hex}:", timeout=2)
+        self.addAsyncCleanup(store.aclose)
+        return store
 
 
 class CacheSettingsTests(unittest.TestCase):
