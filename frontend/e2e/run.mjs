@@ -7,12 +7,12 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createSocket } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, extname, join } from "node:path";
+import { dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
@@ -92,9 +92,65 @@ async function staticHost(directory) {
 
 const step = (name) => console.log(`- ${name}`);
 
+function assertWireType(expected, schema, label) {
+  if ("model" in expected) assert.equal(schema.$ref, `#/components/schemas/${expected.model}`, label);
+  else if ("const" in expected) assert.equal(schema.const, expected.const, label);
+  else if ("enum" in expected) assert.deepEqual([...schema.enum].sort(), [...expected.enum].sort(), label);
+  else if ("items" in expected) {
+    assert.equal(schema.type, "array", label);
+    assertWireType(expected.items, schema.items, label);
+  } else if ("anyOf" in expected) {
+    assert.equal(schema.anyOf?.length, expected.anyOf.length, label);
+    expected.anyOf.forEach((value, index) => assertWireType(value, schema.anyOf[index], label));
+  } else if ("statusClasses" in expected) {
+    assert.equal(schema.type, "object", label);
+    assert.equal(schema.additionalProperties.type, "integer", label);
+  } else assert.equal(schema.type, expected.type, label);
+}
+
+async function documentFixture() {
+  const server = createServer((request, response) => {
+    const isSvg = request.url === "/image";
+    response.writeHead(200, {
+      "Content-Type": isSvg ? "image/svg+xml" : "text/html",
+      "Content-Security-Policy": "default-src *",
+      "Set-Cookie": "fixture=1",
+      "Access-Control-Allow-Origin": "*",
+    });
+    response.end(isSvg ? '<svg xmlns="http://www.w3.org/2000/svg"/>' : "<!doctype html><p>Document fixture</p>");
+  });
+  servers.push(server);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function checkUpstreamDocuments(browser, url, key) {
+  const base = `${url}/proxy/auditdoc`;
+  for (const [path, contentType] of [["document", "text/html"], ["image", "image/svg+xml"]]) {
+    const response = await fetch(`${base}/${path}`, { headers: { "X-API-Key": key } });
+    assert.equal(response.status, 200);
+    assert.ok(response.headers.get("content-type").startsWith(contentType));
+    assert.equal(response.headers.get("content-disposition"), "attachment");
+    assert.match(response.headers.get("content-security-policy"), /^sandbox; default-src 'none';/);
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(response.headers.get("set-cookie"), null);
+    assert.equal(response.headers.get("access-control-allow-origin"), null);
+    assert.ok((await response.text()).length > 0, "fetch can still read the original document");
+  }
+  const context = await browser.newContext({ extraHTTPHeaders: { "X-API-Key": key } });
+  try {
+    const page = await context.newPage();
+    const download = page.waitForEvent("download");
+    await page.goto(`${base}/document`).catch(() => undefined);
+    assert.equal(await (await download).failure(), null);
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   await mkdir(output, { recursive: true });
-  const [portA, portB, gatewayPort, previewPort] = [await freePort(), await freePort(), await freePort(), await freePort()];
+  const [portA, portB, gatewayPort, previewPort, devPort] = await Promise.all(Array.from({ length: 5 }, freePort));
   const upstream = (port, instance) => start(python,
     ["-m", "uvicorn", "examples.upstream:app", "--host", "127.0.0.1", "--port", String(port), "--no-access-log"],
     { GATEFORGE_DEMO_INSTANCE: instance });
@@ -105,6 +161,8 @@ async function main() {
   const admin = makeKey("ops", "--admin");
   const caller = makeKey("playground", "--service", "demo", "--service", "catalog", "--service", "resilient");
   const burster = makeKey("burst", "--service", "demo");
+  const documentKey = makeKey("release-audit", "--service", "auditdoc");
+  const fixture = await documentFixture();
   const gateway = start(python,
     ["-m", "uvicorn", "gateforge.main:app", "--host", "127.0.0.1", "--port", String(gatewayPort),
       "--no-proxy-headers", "--no-access-log"],
@@ -113,8 +171,9 @@ async function main() {
         demo: { instances, health_check: { interval: 0.5, timeout: 0.5, failure_threshold: 1, recovery_threshold: 2 } },
         catalog: { instances, cache: { ttl: 60, scope: "shared" } },
         resilient: { instances, health_check: null, circuit_breaker: { failure_threshold: 2, recovery_timeout: 120 } },
+        auditdoc: fixture,
       }),
-      GATEFORGE_API_KEYS: JSON.stringify([admin.record, caller.record, burster.record]),
+      GATEFORGE_API_KEYS: JSON.stringify([admin.record, caller.record, burster.record, documentKey.record]),
       GATEFORGE_RATE_LIMIT_BACKEND: "memory",
       GATEFORGE_CACHE_BACKEND: "memory",
       GATEFORGE_RATE_LIMIT_CAPACITY: "30",
@@ -128,6 +187,11 @@ async function main() {
   const schemas = (await (await fetch(`${gatewayUrl}/openapi.json`)).json()).components.schemas;
   for (const [name, fields] of Object.entries(MODEL_FIELDS)) {
     assert.deepEqual(Object.keys(fields).sort(), Object.keys(schemas[name].properties).sort(), name);
+    assert.deepEqual(Object.keys(fields).filter((field) => !["schema_version", "scope"].includes(field)).sort(),
+      [...schemas[name].required].sort(), `${name} required fields`);
+    for (const [field, expected] of Object.entries(fields)) {
+      assertWireType(expected, schemas[name].properties[field], `${name}.${field}`);
+    }
   }
 
   start(process.execPath,
@@ -138,6 +202,14 @@ async function main() {
 
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
+    step("Upstream HTML and SVG responses are contained in dev and preview");
+    start(process.execPath,
+      [join(frontend, "node_modules", "vite", "bin", "vite.js"), "--port", String(devPort), "--strictPort"],
+      { GATEFORGE_URL: gatewayUrl }, frontend);
+    const dev = `http://127.0.0.1:${devPort}`;
+    await reachable(`${dev}/health`);
+    await checkUpstreamDocuments(browser, dev, documentKey.api_key);
+    await checkUpstreamDocuments(browser, app, documentKey.api_key);
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     const calls = [];
@@ -354,7 +426,7 @@ async function main() {
 
     step("Keys are never stored and are gone after a reload");
     const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]));
-    assert.ok(!stored.includes("gf_"), stored);
+    assert.ok(!stored.includes("gf_"), "browser storage must contain no GateForge API keys");
     await page.reload();
     await go("Overview");
     await see("Administrator key needed");
@@ -373,12 +445,24 @@ async function main() {
     step("The public demo build works from a sub-path and makes no API calls");
     const site = await mkdtemp(join(tmpdir(), "gateforge-site-"));
     try {
-      await cp(join(frontend, "dist-demo"), join(site, "GateForge"), { recursive: true });
+      const built = join(frontend, "dist-demo");
+      const assets = new Set(["/GateForge/"]);
+      for (const file of await readdir(built, { recursive: true, withFileTypes: true })) {
+        if (!file.isFile()) continue;
+        const path = join(file.parentPath, file.name);
+        assets.add(`/GateForge/${relative(built, path)}`);
+        if (/\.(html|js|css)$/.test(file.name)) {
+          assert.ok(!/gf_[0-9a-f]{16}_[A-Za-z0-9_-]{43}/.test(await readFile(path, "utf8")), "demo bundle has no API keys");
+        }
+      }
+      await cp(built, join(site, "GateForge"), { recursive: true });
       const host = await staticHost(site);
       const visitor = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const demo = await visitor.newPage();
       const requested = [];
-      demo.on("request", (request) => requested.push(new URL(request.url()).pathname));
+      demo.on("request", (request) => requested.push({ url: new URL(request.url()), kind: request.resourceType() }));
+      const sockets = [];
+      demo.on("websocket", (socket) => sockets.push(new URL(socket.url()).origin));
       demo.on("pageerror", (error) => problems.push(`demo page error: ${error.message}`));
       demo.on("console", (message) => message.type() === "error" && problems.push(`demo: ${message.text()}`));
       await demo.goto(`${host}/GateForge/`);
@@ -389,7 +473,9 @@ async function main() {
       await demo.getByRole("link", { name: "API playground" }).click();
       await demo.getByRole("button", { name: "Send request" }).click();
       await demo.getByText("Simulated response. No request was sent.").waitFor();
-      assert.deepEqual(requested.filter((path) => !path.startsWith("/GateForge/")), []);
+      assert.ok(requested.every(({ url, kind }) => url.origin === host && assets.has(url.pathname)
+        && !["fetch", "xhr", "eventsource"].includes(kind)), "demo loads only its static assets from its own origin");
+      assert.deepEqual(sockets, []);
       await visitor.close();
     } finally {
       await rm(site, { recursive: true, force: true });

@@ -113,7 +113,7 @@ flowchart LR
     S -- sample --> D[In-browser sample data, no network]
 ```
 
-Pages depend on one interface, so live and sample data render through the same components. `LiveSource` is the only code that sends a key. The sample-only build omits it and forbids network connections. The dashboard trusts the gateway for every permission decision and receives instance ordinals, never upstream addresses. Details are in the [dashboard guide](../frontend/README.md).
+Pages depend on one interface, so live and sample data render through the same components. `LiveSource` is the only code that sends a key. The sample-only build omits it and disallows network connections through CSP. The dashboard trusts the gateway for every permission decision and receives only instance ordinals in analytics. Vite dev and preview force proxied documents to downloads, apply a response-level sandbox, and strip browser-control headers. The playground uses a bounded text preview. Direct gateway clients retain the API's normal upstream semantics. Details are in the [dashboard guide](../frontend/README.md).
 
 ## State
 

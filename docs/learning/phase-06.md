@@ -35,7 +35,7 @@ Anything in a `VITE_` variable is compiled into the public JavaScript. There is 
 - The **gateway** authorizes every call. Nothing in the browser is a security boundary.
 - A **Content-Security-Policy** limits where scripts load from and where the page may connect. The sample build uses `connect-src 'none'`.
 - A `<meta>` policy cannot forbid framing, so the host sends `frame-ancestors 'none'` to stop clickjacking a "Clear cache" button.
-- A shared origin means upstream HTML opened directly would run as the dashboard. `Content-Security-Policy: sandbox` on `/proxy/` removes that power.
+- A shared origin requires containment for direct upstream navigation. The release review added a response sandbox, forced downloads, and removal of browser-control headers to both Vite forwarders. The live hosting example applies the same controls.
 - `redirect: "manual"` keeps the key from following an upstream redirect.
 
 ## Two browser surprises
@@ -69,7 +69,7 @@ A demo that looks live is a false claim about a system. Here the pages depend on
 | Browser test against a real gateway | Contract drift, headers, caching, layout overflow | Judgement |
 | Looking at screenshots | A stale "Ready" under an error banner, clipped text | Regressions next week |
 
-Types alone cannot keep a client honest about a server. The browser test compares each model's field names with the gateway's OpenAPI schema. It compares names, not types.
+Types alone cannot keep a client honest about a server. The release review added runtime validation and checks of each model's field names, types, enum values, and required fields against the gateway's OpenAPI schema.
 
 ## Walkthrough
 

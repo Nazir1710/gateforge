@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./client";
 import { LiveSource } from "./live";
 import type { ProxyRequest } from "./source";
+import { DemoSource } from "../demo/source";
 
 const KEYS = { admin: "admin-key", proxy: "proxy-key" };
 const signal = new AbortController().signal;
@@ -57,6 +58,21 @@ describe("statistics", () => {
     expect((await failure(new LiveSource(KEYS).snapshot(signal))).kind).toBe("contract");
   });
 
+  it("rejects malformed or incomplete versioned models before using them", async () => {
+    const sample = await new DemoSource(Date.now, 0).snapshot();
+    for (const overview of [null, { schema_version: 1 }, { ...sample.overview, ready: "yes" },
+                            { ...sample.overview, incoming_requests: -1 }]) {
+      const spy = respond(json(overview));
+      expect((await failure(new LiveSource(KEYS).snapshot(signal))).kind).toBe("contract");
+      expect(spy).toHaveBeenCalledTimes(1);
+    }
+    const [service] = sample.services;
+    respond(json(sample.overview), json({ schema_version: 1, scope: "worker", services: [
+      { ...service, upstreams: [{ id: "backend-1", healthy: 1 }] },
+    ] }), new Response(""));
+    expect((await failure(new LiveSource(KEYS).snapshot(signal))).kind).toBe("contract");
+  });
+
   it("sends nothing without a key", async () => {
     const spy = respond();
     await failure(new LiveSource({ admin: "", proxy: "" }).snapshot(signal));
@@ -103,5 +119,18 @@ describe("playground requests", () => {
     const result = await new LiveSource(KEYS).send(request, signal);
     expect(result.status).toBe(429);
     expect(result.headers).toContainEqual(["retry-after", "2"]);
+  });
+
+  it("stops consuming the response once the preview limit is reached", async () => {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode("a".repeat(105_000))); },
+      cancel,
+    });
+    respond(new Response(body));
+    const result = await new LiveSource(KEYS).send(request, signal);
+    expect(result.truncated).toBe(true);
+    expect(result.body).toHaveLength(100_000);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 });

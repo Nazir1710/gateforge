@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Release readiness
+
+- Contained upstream documents on the dashboard origin in Vite development and preview. The playground now caps response previews while reading them.
+- Validated nested analytics types at runtime and checked types, enums, and required fields against OpenAPI in browser integration. Verified the offline build's static-only network behavior.
+- Pinned frontend CI to the tested Node release and aligned engine support with the dependency toolchain.
+- Added the bounded benchmark suite, measured loopback results, portfolio write-up, contributor and security guides, GitHub templates, and release checklist.
+
 ### Phase 6 · dashboard
 
 - Added `frontend/`: a React and TypeScript dashboard with overview, services, upstream health, API playground, rate limiting, cache and documentation pages, dark and light themes.

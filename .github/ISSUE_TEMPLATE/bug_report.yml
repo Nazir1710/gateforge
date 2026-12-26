@@ -1,0 +1,25 @@
+name: Bug report
+description: Report a reproducible GateForge defect
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: Use the private channel in SECURITY.md for security issues. Remove credentials, private URLs, and user data.
+  - type: input
+    id: version
+    attributes:
+      label: Commit or release and runtime versions
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps and redacted configuration
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and observed behavior
+    validations:
+      required: true

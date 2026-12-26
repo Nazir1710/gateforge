@@ -40,7 +40,7 @@ All statistics belong to **one worker**: the one that answered.
 
 ## Run locally
 
-Needs Node 22.18 or newer (or 24+), and a running gateway.
+Needs Node 22.18+ within the 22 line or Node 24, and a running gateway. CI and the release browser checks use the exact Node version in `frontend/.nvmrc`.
 
 ```bash
 # In the repository root: start the gateway and sample upstreams.
@@ -52,13 +52,14 @@ docker compose run --rm --no-deps gateway python -m gateforge.keygen \
 docker compose up --wait
 
 cd frontend
+nvm use                 # if you use nvm
 npm ci
 npm run dev
 ```
 
 Open the printed address, choose **Keys**, and paste the `api_key`. One key with `--admin` and services works for both fields. A separate proxy key without `--admin` is closer to real use.
 
-The dev and preview servers forward `/health`, `/proxy`, `/admin`, `/metrics`, `/docs` and `/openapi.json` to `http://127.0.0.1:8000`. Point them elsewhere with `GATEFORGE_URL`. That variable is read by Node only and never reaches the browser. They may add headers of their own, such as `connection`, to the replies you see.
+Live-mode dev and preview forward `/health`, `/proxy`, `/admin`, `/metrics`, `/docs` and `/openapi.json` to `http://127.0.0.1:8000`. Point them at another trusted gateway with `GATEFORGE_URL`. Node reads this variable without passing it to the browser. The `demo` Vite mode disables forwarding.
 
 ## Security
 
@@ -71,7 +72,7 @@ The dev and preview servers forward `/health`, `/proxy`, `/admin`, `/metrics`, `
 - **Upstream content is shown as text.** Built pages also carry a Content-Security-Policy that allows scripts and connections from their own origin only.
 - **Upstream addresses never reach the browser.** The gateway reports instances as `backend-1`, `backend-2`.
 
-Sharing an origin has one consequence: a proxied upstream page **opened directly** in the browser runs with the dashboard's origin. Proxy only upstreams you trust, and keep the `sandbox` header below when hosting.
+Both Vite servers force `/proxy` responses to downloads on direct navigation and apply a restrictive response-level CSP with `sandbox` and `nosniff`. They remove browser-control headers such as `Set-Cookie`, `Clear-Site-Data`, `Location`, `Refresh` and CORS grants. The playground can still read response bytes and displays a bounded text preview. Treat Swagger UI as a trusted administrative tool since its normal asset loading is outside the upstream response policy.
 
 ## Checks
 
@@ -84,7 +85,9 @@ npm run build:demo       # sample mode only, in dist-demo/
 npm run e2e              # needs both builds, Google Chrome, and GateForge installed in ../.venv
 ```
 
-`npm run e2e` starts two sample upstreams, a gateway and the preview server on free loopback ports, drives them in Chrome, checks the TypeScript models against the gateway's OpenAPI schema, and writes screenshots to `e2e/output/`.
+`npm run e2e` starts sample upstreams, a gateway, Vite dev and preview on free loopback ports. Chrome verifies direct navigation containment, the offline build's network behavior, and live flows. The test checks OpenAPI field types and required fields and writes screenshots to `e2e/output/`.
+
+If an install fails, check `node --version` and `npm --version` before changing the lockfile. The prior Node 25 failure logged missing optional WASI packages and that runtime is outside the supported toolchain. Retry with the pinned Node version and `npm ci` in a fresh checkout. Preserve the npm debug log and error code if it recurs on the supported version.
 
 ## Free static hosting (sample data only)
 
@@ -94,7 +97,7 @@ npm ci && npm run build:demo
 
 Upload `dist-demo/` to GitHub Pages, Cloudflare Pages, Netlify or any static host. Asset paths are relative and routes use `#/`, so a sub-path needs no configuration or rewrite rules. On hosts that build for you, use `frontend` as the base directory, `npm run build:demo` as the command and `dist-demo` as the output.
 
-This build contains no live client and no key fields, and its policy forbids every network connection. **Publish this one, not `dist/`.** Do not put a shared administrator key behind a public dashboard.
+Publish `dist-demo/` for public use. The build rejects retained live-client code, has no key fields and uses `connect-src 'none'`. To preview it locally, use `npm run preview -- --mode demo --outDir dist-demo`.
 
 ## Self-hosting live mode
 
@@ -105,6 +108,7 @@ server {
     listen 127.0.0.1:8080;
     root /srv/gateforge-dashboard;   # the contents of frontend/dist
     client_max_body_size 2m;
+    access_log off;
     add_header Content-Security-Policy "frame-ancestors 'none'" always;
     add_header X-Content-Type-Options nosniff always;
 
@@ -112,9 +116,32 @@ server {
 
     location = /health { proxy_pass http://127.0.0.1:8000; }
     location /proxy/ {
-        # An upstream page opened directly must not act as the dashboard.
-        add_header Content-Security-Policy "sandbox; frame-ancestors 'none'" always;
+        proxy_hide_header Content-Disposition;
+        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Content-Security-Policy-Report-Only;
+        proxy_hide_header Cache-Control;
+        proxy_hide_header Set-Cookie;
+        proxy_hide_header Set-Cookie2;
+        proxy_hide_header Clear-Site-Data;
+        proxy_hide_header Location;
+        proxy_hide_header Refresh;
+        proxy_hide_header Link;
+        proxy_hide_header Alt-Svc;
+        proxy_hide_header NEL;
+        proxy_hide_header Report-To;
+        proxy_hide_header Reporting-Endpoints;
+        proxy_hide_header Service-Worker-Allowed;
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Allow-Credentials;
+        proxy_hide_header Access-Control-Allow-Headers;
+        proxy_hide_header Access-Control-Allow-Methods;
+        add_header Content-Disposition attachment always;
+        add_header Content-Security-Policy "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
         add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options DENY always;
+        add_header Cache-Control no-store always;
+        add_header Cross-Origin-Resource-Policy same-origin always;
+        add_header Referrer-Policy no-referrer always;
         proxy_pass http://127.0.0.1:8000;
     }
 
@@ -126,7 +153,7 @@ server {
 }
 ```
 
-This listens on loopback. Anything wider needs TLS, ingress limits and a review.
+Use the gateway directly from API clients when redirects, cookies or embeddable media need to retain their upstream semantics. Keep the dashboard on a private origin and serve third-party or user-generated documents from a separate origin. The example listens on loopback. Wider access requires TLS, ingress limits and an operator review.
 
 ## Limitations
 
