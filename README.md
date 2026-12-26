@@ -270,13 +270,28 @@ Use `shared` only when the upstream's answer does not depend on who asks. GateFo
 
 A **request** takes part only if it is a `GET` without a body and passes the cache eligibility checks. `Authorization`, `Cookie`, `Proxy-Authorization`, `Range`, `If-*`, `Upgrade`, and `Cache-Control: no-store` bypass the cache. Common credential fields such as `X-Auth-Token`, `X-Access-Token`, `X-Session-Token`, `X-Client-Secret` and `X-Amz-Security-Token` also bypass it. Add every service-specific credential field to `credential_headers` or leave the service uncached. The gateway consumes `X-API-Key` itself. Keep URLs with credentials and application-personalized resources out of shared caches.
 
-A **response** is stored only if it is a `200` that fits the size limit and has no `Set-Cookie`, `Content-Range`, `Cache-Control: private`, `no-store` or `no-cache`, `Pragma: no-cache`, `Vary: *`, or non-identity `Content-Encoding`.
+A **response** is stored only if it is a `200` that fits the size limit, has a well-formed `Cache-Control` if it sends one, and has no `Set-Cookie`, `Content-Range`, `Cache-Control: private`, `no-store` or `no-cache`, `Pragma: no-cache`, `Vary: *`, or non-identity `Content-Encoding`.
 
 It is kept for the shortest of `ttl` and the upstream's `s-maxage`, `max-age`, or `Expires`, minus its `Age`. **A response with no freshness headers is kept for `ttl`**, so enable caching only for services where that is safe, and have the upstream mark personal responses `private` or `no-store`.
 
 The cache key covers the service, its instance list, the client (in `client` scope), the method, path, query string, and every header forwarded upstream. Any forwarded header named by `Vary` is therefore already part of the key. GateForge consumes `X-Request-ID` locally, keeping it outside upstream requests and cache keys.
 
-On requests that take part, `Cache-Control` and `Pragma` are instructions to the gateway and are not forwarded: `no-cache` fetches a fresh reply and stores it, `max-age=N` accepts only entries up to N seconds old, and any other directive goes to the upstream.
+#### Request directives
+
+| The caller sends | The gateway | Upstream receives the header | `X-GateForge-Cache` |
+| --- | --- | --- | --- |
+| `max-age=N` | Accepts an entry at most N whole seconds old, else fetches and stores | No | `HIT` or `MISS` |
+| `no-cache`, `Pragma: no-cache` | Fetches and stores | No | `MISS` |
+| `no-store` | Takes no part | Yes, unchanged | `BYPASS` |
+| A malformed `Cache-Control` field | Takes no part, as it may hide `no-store` | Yes, unchanged | `BYPASS` |
+| Any other directive, or an unusable `max-age` | Fetches and stores, as for `no-cache` | No | `MISS` |
+| Any other `Pragma` | Ignores it | No | `HIT` or `MISS` |
+
+Limits of this subset:
+
+- **Directives are not passed through.** [RFC 9111 §5.2](https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2) requires proxies to forward them. GateForge consumes them on cacheable requests so that the key covers exactly what was forwarded, and one caller's directive text cannot shape a reply stored for others. So an upstream cache or CDN behind the gateway does not see `no-cache` and may answer from its own copy.
+- `only-if-cached` does not produce `504`; the upstream is asked. `min-fresh` and `max-stale` are not evaluated.
+- Ages are whole seconds, so `max-age=0` can still accept an entry less than one second old. Send `no-cache` to force a fetch.
 
 Authentication, authorization, and rate limiting happen before the lookup. Replies from a cached service, though not gateway errors, carry `X-GateForge-Cache`: `HIT` (with `Age`), `MISS`, or `BYPASS`. A fresh entry is served even when no instance is reachable.
 

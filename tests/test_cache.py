@@ -166,6 +166,41 @@ class HitAndMissTests(CacheTestCase):
             await client.get(url, headers=headers)
             self.assertEqual(self.requests[-1].headers["cache-control"], "no-cache")
 
+    async def test_request_directive_contract(self):
+        """For each request: the status, what the upstream sees, and whether the reply was stored."""
+        client = await self.start()
+        cases = [  # header, value, X-GateForge-Cache, forwarded to the upstream, stored
+            ("Cache-Control", "max-age=3600", "HIT", None, False),
+            ("Cache-Control", "no-cache", "MISS", False, True),
+            ("Cache-Control", "max-age=0", "MISS", False, True),
+            ("Cache-Control", "only-if-cached", "MISS", False, True),
+            ("Cache-Control", "min-fresh=10", "MISS", False, True),
+            ("Cache-Control", "max-stale=10", "MISS", False, True),
+            ("Cache-Control", "no-transform", "MISS", False, True),
+            ("Cache-Control", "x-extension=1", "MISS", False, True),
+            ("Cache-Control", "max-age=oops", "MISS", False, True),
+            ("Pragma", "no-cache", "MISS", False, True),
+            ("Pragma", "something-else", "HIT", None, False),
+            ("Cache-Control", "no-store", "BYPASS", True, False),
+            ("Cache-Control", "no-store;x", "BYPASS", True, False),
+            ("Cache-Control", "ext=1 no-store", "BYPASS", True, False),
+        ]
+        for number, (name, value, status, forwarded, stored) in enumerate(cases):
+            with self.subTest(name=name, value=value):
+                url = f"/proxy/demo/case-{number}"
+                primed = await client.get(url)
+                self.clock.advance(1)
+                sent = len(self.requests)
+                reply = await client.get(url, headers={name: value})
+                self.assertEqual(reply.headers[STATUS], status)
+                if forwarded is None:  # Served from the cache.
+                    self.assertEqual(len(self.requests), sent)
+                else:
+                    self.assertEqual(self.requests[-1].headers.get(name), value if forwarded else None)
+                later = await client.get(url)
+                self.assertEqual(later.headers[STATUS], "HIT")
+                self.assertEqual(later.text, reply.text if stored else primed.text)
+
     async def test_head_and_body_carrying_get_are_not_cached(self):
         client = await self.start()
         await client.get(PATH)
@@ -427,7 +462,10 @@ class RecoveredInvalidationTests(CacheTestCase):
         await client.get(PATH)
         store.down = True
         await client.post("/proxy/demo/item")
-        self.assertEqual((await client.get(PATH)).headers[STATUS], "BYPASS")  # Not the old entry.
+        refused = await client.get(PATH, headers={"Cache-Control": "no-cache"})
+        self.assertEqual(refused.headers[STATUS], "BYPASS")  # Not the old entry.
+        # What is forwarded depends on eligibility, not on whether the store answers.
+        self.assertNotIn("cache-control", self.requests[-1].headers)
         store.down = False
         self.assertEqual((await client.get(PATH)).headers[STATUS], "MISS")
 

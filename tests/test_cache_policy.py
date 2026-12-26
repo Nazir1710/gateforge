@@ -42,6 +42,21 @@ class RequestPolicyTests(unittest.TestCase):
         policy = request_policy("GET", fields(("Cache-Control", "max-age=30")))
         self.assertEqual((policy.lookup, policy.max_age), (True, 30))
 
+    def test_well_formed_fields_still_take_part(self):
+        for value in ("", ",", "max-age=30,", "max-age = 30", 'max-age="30"', 'ext="a, no-store b"',
+                      'ext="quoted \\" no-store", max-age=30', "no-cache, max-stale", "X-Extension"):
+            with self.subTest(value=value):
+                self.assertIsNotNone(request_policy("GET", fields(("Cache-Control", value))))
+
+    def test_a_malformed_field_keeps_the_request_out_of_the_cache(self):
+        # Each could be a garbled "no-store".
+        for value in ("no-store;x", "max-age=5;no-store", "max-age=5 no-store", "ext=1 no-store",
+                      '"no-store"', 'ext="open, no-cache' + '" no-store', "max-age=", "a=b=c"):
+            with self.subTest(value=value):
+                self.assertIsNone(request_policy("GET", fields(("Cache-Control", value))))
+        # One bad field is enough, whatever the others say.
+        self.assertIsNone(request_policy("GET", fields(("Cache-Control", "max-age=5"), ("Cache-Control", "x y"))))
+
 
 class ResponseLifetimeTests(unittest.TestCase):
     def test_configured_ttl_applies_and_caps_upstream_freshness(self):
@@ -69,6 +84,9 @@ class ResponseLifetimeTests(unittest.TestCase):
             [("Cache-Control", "no-cache")], [("Cache-Control", "public"), ("Cache-Control", "no-store")],
             [("Cache-Control", "max-age=0")], [("Cache-Control", "s-maxage=0, max-age=60")],
             [("Cache-Control", "private;max-age=60")], [("Cache-Control", "max-age:60")],
+            # Malformed fields that hide a directive from a lenient parser.
+            [("Cache-Control", "ext=1 private")], [("Cache-Control", "public=1 no-store")],
+            [("Cache-Control", "public"), ("Cache-Control", "x private")],
             [("Cache-Control", "max-age=-1")], [("Cache-Control", "max-age=1.5")],
             [("Cache-Control", "max-age=10"), ("Cache-Control", "max-age=20")],
             [("Cache-Control", "max-age=10"), ("Age", "10")], [("Age", "soon")],
