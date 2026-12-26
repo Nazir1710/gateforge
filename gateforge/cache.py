@@ -12,10 +12,11 @@ from fastapi import Response
 from gateforge.cache_policy import (
     CACHE_DIRECTIVE_HEADERS, CLIENT_SCOPE, CacheConfig, RequestPolicy, cache_key, request_policy,
 )
+from gateforge.observability import REQUEST_ID
 
 STATUS_HEADER = "x-gateforge-cache"
 # Recomputed or added per response, so never stored.
-UNSTORED_HEADERS = {b"age", b"x-request-id", STATUS_HEADER.encode()}
+UNSTORED_HEADERS = {b"age", REQUEST_ID, STATUS_HEADER.encode()}
 
 
 class CacheUnavailable(Exception):

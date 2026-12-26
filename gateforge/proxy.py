@@ -26,7 +26,6 @@ MAX_RESPONSE = 4 * 1024 * 1024
 MAX_IN_FLIGHT = 16
 BODY_DEADLINE = 10
 UPSTREAM_DEADLINE = 15
-METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 # Read-only by definition: they may be tried again and never invalidate.
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 CONNECT_FAILURES = (httpx.ConnectError, httpx.ConnectTimeout)

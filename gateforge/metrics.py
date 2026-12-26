@@ -10,7 +10,8 @@ if TYPE_CHECKING:  # Both modules import this one indirectly.
     from gateforge.balancing import BackendPool
     from gateforge.cache import CacheStats
 
-METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+# What the proxy accepts, in the order the Allow header and OpenAPI list them.
+METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 30)
 STATUS_CLASSES = ("1xx", "2xx", "3xx", "4xx", "5xx", "other")
 CIRCUIT_STATES = ("disabled", "closed", "open", "half_open")

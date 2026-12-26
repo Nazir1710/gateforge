@@ -15,6 +15,7 @@ from collections.abc import Callable
 from redis.exceptions import RedisError
 
 from gateforge.cache import CacheEntry, CacheUnavailable
+from gateforge.cache_policy import TOKEN
 from gateforge.observability import safely
 from gateforge.redis_store import create_redis
 
@@ -23,7 +24,7 @@ logger = logging.getLogger(__name__)
 KEY_PREFIX = "gateforge:cache:"
 TIMEOUT = 0.25
 GENERATION = re.compile(rb"[0-9a-f]{16}")
-HEADER_NAME = re.compile(rb"[!#$%&'*+.^_`|~0-9a-z-]+")
+HEADER_NAME = re.compile(TOKEN.pattern.encode("ascii"))  # Lowercase, as entries store them.
 STORE_SCRIPT = """
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then
   return 0

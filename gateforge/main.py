@@ -12,11 +12,10 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, FastAPI, Request, Security
-from fastapi.security import APIKeyHeader
 
 from gateforge import __version__, admin, analytics
 from gateforge.access import ProxyRoute
-from gateforge.auth import KEY_HEADER, Authenticator
+from gateforge.auth import Authenticator
 from gateforge.balancing import BackendPool, ServiceConfig
 from gateforge.cache import CacheStore, ResponseCache
 from gateforge.cache_policy import CacheConfig
@@ -27,15 +26,13 @@ from gateforge.config import (
 from gateforge.health import MAX_CONCURRENT_PROBES, monitor_health
 from gateforge.memory_cache import MemoryCache
 from gateforge.memory_store import MemoryStore
-from gateforge.metrics import WorkerMetrics
+from gateforge.metrics import METHODS, WorkerMetrics
 from gateforge.observability import ObserveRequests, circuit_transition, log_level, safely
-from gateforge.proxy import MAX_IN_FLIGHT, METHODS, create_client, forward
+from gateforge.proxy import MAX_IN_FLIGHT, create_client, forward
 from gateforge.ratelimit import RateLimit, RateLimiter, RateLimitStore
 
 logger = logging.getLogger(__name__)
 
-# Enforcement lives in ProxyRoute. This declares the header in OpenAPI and /docs.
-api_key_scheme = APIKeyHeader(name=KEY_HEADER, auto_error=False)
 ACCESS_RESPONSES: dict[int | str, dict[str, Any]] = {
     401: {"description": "Missing, invalid, expired or revoked API key"},
     403: {"description": "The key may not call this service"},
@@ -188,7 +185,8 @@ def create_app(
         name = "proxy" if method == "GET" else f"proxy_{method.lower()}"
         router.add_api_route(
             "/proxy/{service}/{path:path}", proxy, methods=[method], name=name,
-            dependencies=[Security(api_key_scheme)], responses=ACCESS_RESPONSES,
+            # Enforced by ProxyRoute. This declares the header in OpenAPI and /docs.
+            dependencies=[Security(admin.api_key_scheme)], responses=ACCESS_RESPONSES,
         )
     app.include_router(router)
     app.include_router(admin.router)
