@@ -18,13 +18,13 @@ The gateway uses Python, FastAPI, Uvicorn, HTTPX, and optional Redis. Docker Com
 
 - 237 backend tests passed with Redis on Python 3.11 and 3.12. All 237 also passed on Python 3.11 with the minimum supported Redis client. The clean install without the Redis extra passed 194 tests and skipped 43 Redis-dependent tests.
 - 83 frontend unit tests passed. Lint, type checks, both production builds, and Chrome integration passed on Node 22.24.0. Clean Python and npm installs, Compose, the monitoring smoke test, and workflow linting passed locally.
-- At concurrency four with 1,024-byte responses on one local i5-8365U host, basic authenticated forwarding measured 543.6–553.0 req/s. The warm memory cache measured 689.5–692.8 req/s and the paired uncached route measured 456.1–461.2 req/s. Across the two stopped-instance windows, the surviving origin served all 2,723 requests successfully. These were two short loopback windows per scenario. [Method, raw data, and latency percentiles](BENCHMARKS.md)
+- In the 2026-12-26 UTC loopback run for v0.2.0 candidate `f215685`, authenticated forwarding measured 334.16–339.18 req/s and the warm memory cache measured 486.21–489.02 req/s. The run used four clients, 1 KiB responses, and two three-second windows per scenario. The direct-upstream control varied substantially across the paired runs. [Method, raw data, and latency percentiles](BENCHMARKS.md)
 
 ## Resume bullets
 
 - Built a FastAPI and async HTTPX API gateway with scoped API keys, atomic Redis token-bucket quotas, health-aware load balancing, circuit breakers, and bounded failover.
 - Implemented opt-in response caching, structured request logs, Prometheus metrics, and protected analytics, verified through 237 backend tests and local Docker integration.
-- Built a reproducible loopback benchmark and measured 690–693 req/s for warm cache hits versus 456–461 req/s uncached at concurrency four with 1 KiB responses.
+- Built a reproducible loopback benchmark covering forwarding, Redis quotas, caching, and upstream recovery, with raw latency, CPU, and memory samples.
 
 ## Interview discussion
 

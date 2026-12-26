@@ -1,6 +1,6 @@
 # Local benchmark report
 
-Measurements recorded on 2026-12-26. [Raw results and per-request samples](../benchmarks/results/release-local.json) · [Benchmark runner](../benchmarks/run.py)
+Two sets of measurements were recorded on 2026-12-26. The v0.2.0 comparison uses the commits named below. The earlier v0.1.0 measurements are retained separately. [Benchmark runner](../benchmarks/run.py)
 
 ## Reproduce
 
@@ -18,7 +18,33 @@ unset GATEFORGE_BENCHMARK_REDIS_URL
 
 Use a dedicated Redis instance and an otherwise idle development host. The runner starts and cleans up its own loopback origins and gateways, generates an ephemeral key in memory, and writes status and timing samples to the chosen path. It accepts at most eight concurrent clients. It does not record keys, configuration URLs, hostnames, or response bodies in its output.
 
-## Environment and method
+## v0.2.0 release verification
+
+Measured on 2026-12-26 UTC using the baseline commit `c3fb097` and the release candidate `f215685`. Both reported GateForge 0.2.0. The runs used the same i5-8365U host, Ubuntu 26.04.1 LTS, Python 3.12.16, HTTPX 0.29.0, Redis 7.4.12, four clients, and 1 KiB responses. Each scenario ran in two three-second windows, with one-second warmups for steady-state scenarios.
+
+[Baseline raw results](../benchmarks/results/v0.2.0-c3fb097.json) · [Candidate raw results](../benchmarks/results/v0.2.0-f215685.json)
+
+| Scenario | Baseline req/s | Candidate req/s | Baseline p95 ms | Candidate p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Direct upstream | 426.00–842.68 | 564.28–652.73 | 8.10–20.98 | 8.24–8.57 |
+| Authenticated forwarding | 292.40–339.95 | 334.16–339.18 | 16.31–21.48 | 14.45–16.53 |
+| Memory client and service quotas | 191.12–259.06 | 319.26–341.09 | 28.28–34.58 | 15.68–16.86 |
+| Redis quotas across two gateway processes | 288.00–356.85 | 307.93–366.59 | 24.68–29.50 | 18.30–24.95 |
+| Uncached | 222.34–228.01 | 341.31–345.27 | 32.86–51.77 | 15.20–16.70 |
+| Warm memory cache | 463.50–586.68 | 486.21–489.02 | 9.04–10.01 | 8.25–9.08 |
+| Round robin, two upstreams | 326.24–336.57 | 294.94–330.60 | 15.66–19.00 | 17.14–18.56 |
+| One upstream stopped | 306.85–329.25 | 347.47–354.45 | 17.90–18.36 | 15.03–16.07 |
+| Upstream restart and recovery | 296.64–321.81 | 307.62–323.21 | 17.56–19.13 | 16.03–18.61 |
+
+All 19,291 baseline requests and 20,586 candidate requests returned HTTP 200 in the measured windows. Separate quota checks produced the expected 429 responses. The raw results include p50, p99, CPU, RSS, and recovery observations.
+
+The windows ran sequentially, and the direct-upstream control varied substantially. These runs show local behavior under the defined workload. They do not establish a speedup, a regression, or production capacity.
+
+## Historical v0.1.0 results
+
+Measured on 2026-12-26 with GateForge 0.1.0. [Historical raw results](../benchmarks/results/release-local.json)
+
+### Environment and method
 
 | Item | Recorded value |
 | --- | --- |
@@ -33,7 +59,7 @@ Use a dedicated Redis instance and an otherwise idle development host. The runne
 
 Basic forwarding uses one URL and GateForge's mandatory API-key and default in-memory quota checks. The memory quota row enables a second service bucket. The cached and uncached rows share a process and origin.
 
-## Results
+### Results
 
 The table shows the range across the two repetitions. Latency is nearest-rank for successful responses. Throughput includes all attempts over measured wall time, including in-flight drain. The infrastructure error count includes transport failures and HTTP 5xx. Expected 429s are a separate column. CPU and RSS are the highest per-process readings across repetitions for gateway workers, or for the origin in the direct row. CPU is expressed as a share of one logical core. Origin samples for other rows are in the raw JSON. Redis and client CPU/RSS were not sampled.
 

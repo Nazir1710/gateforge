@@ -43,15 +43,17 @@ The optional live dashboard shows services, upstream health, rate limits, and ca
 
 ## Local benchmarks
 
+GateForge v0.2.0 candidate `f215685`, measured on 2026-12-26 UTC.
+
 | Workload | Requests per second |
 | --- | ---: |
-| Direct upstream | 922.2–923.1 |
-| Authenticated gateway forwarding | 543.6–553.0 |
-| Redis quotas across two gateway processes | 478.3–517.6 |
-| Uncached responses | 456.1–461.2 |
-| Warm memory cache | 689.5–692.8 |
+| Direct upstream | 564.28–652.73 |
+| Authenticated gateway forwarding | 334.16–339.18 |
+| Redis quotas across two gateway processes | 307.93–366.59 |
+| Uncached responses | 341.31–345.27 |
+| Warm memory cache | 486.21–489.02 |
 
-These pre-release loopback measurements used four concurrent clients, 1 KiB responses, and two three-second measurement windows per scenario on an Intel Core i5-8365U host. They characterize that workload and setup. Production performance depends on traffic, network, upstreams, and deployment. [Methodology, latency percentiles, recovery measurements, and raw data](docs/BENCHMARKS.md)
+The loopback run used four concurrent clients, 1 KiB responses, and two three-second measurement windows per scenario on an Intel Core i5-8365U host. The short windows and variation in the direct control limit the comparison. The report includes the paired baseline, latency percentiles, and raw data. [Benchmark report](docs/BENCHMARKS.md)
 
 ## Quick start
 
