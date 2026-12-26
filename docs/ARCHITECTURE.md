@@ -6,7 +6,7 @@ GateForge is one FastAPI application. `create_app()` builds access policies and 
 | --- | --- | --- |
 | [`main.py`](../gateforge/main.py) | Wire dependencies, register routes, own HTTP clients, stores, and health tasks | application modules |
 | [`config.py`](../gateforge/config.py) | Parse and validate service, key, and rate-limit settings before serving | `auth`, `balancing`, `ratelimit` types |
-| [`access.py`](../gateforge/access.py) | Order the checks on each proxy request and map outcomes to HTTP | `auth`, `ratelimit`, `proxy` constants |
+| [`access.py`](../gateforge/access.py) | Order the checks on each proxy request and map outcomes to HTTP | `auth`, `ratelimit`, `metrics` constants, `state` |
 | [`auth.py`](../gateforge/auth.py) | Key format and hashing, authentication, service authorization | standard library |
 | [`ratelimit.py`](../gateforge/ratelimit.py) | Choose buckets, define the store interface, build the decision | standard library |
 | [`memory_store.py`](../gateforge/memory_store.py) | Process-local token buckets | `ratelimit` |
@@ -23,6 +23,7 @@ GateForge is one FastAPI application. `create_app()` builds access policies and 
 | [`observability.py`](../gateforge/observability.py) | ASGI request timing, correlation IDs, completion logs, and best-effort hooks | Starlette, `metrics` |
 | [`metrics.py`](../gateforge/metrics.py) | Bounded worker counters, histograms, Prometheus text and aggregate views | standard library |
 | [`analytics.py`](../gateforge/analytics.py) | Protected read-only analytics, runtime readiness, and `/metrics` | `admin`, FastAPI, Pydantic |
+| [`state.py`](../gateforge/state.py) | Types of what request handlers read from `app.state` | `auth`, `balancing`, `cache`, `metrics`, `ratelimit` |
 | [`keygen.py`](../gateforge/keygen.py) | Command-line key creation | `auth`, `config` |
 
 ## Request flow
@@ -72,11 +73,11 @@ The order is deliberate:
 
 `BackendPool.lease()` filters candidates that are healthy and whose circuit accepts requests, calls the strategy, and increments the selected backend's active-request counter. This sequence contains no `await` and runs on one worker event loop. The synchronous lease context decrements the counter when the exchange completes, raises, or is cancelled. Round robin advances a cursor, smooth weighted round robin maintains one score per instance, and least active uses round robin for ties.
 
-The probe task group checks each configured endpoint with `GET` and accepts `2xx` only. Probe concurrency is bounded across the worker and the production probe client owns a separate connection pool. Transport failures and upstream `502`, `503`, or `504` also update foreground health. A state transition increments a generation so a delayed result from an earlier health state cannot undo it. Only successful active checks recover an excluded instance. A legacy URL route has no configured probe and continues to return its upstream result on each request.
+Probes run in a task group with bounded concurrency. In production the probe client owns a separate connection pool, so checks cannot take sockets from foreground traffic. A state transition increments a generation, so a delayed probe or request result from an earlier health state cannot undo it.
 
-The proxy allows one alternate for a bodyless `GET`, `HEAD`, or `OPTIONS` if establishment of the first connection failed before a response stream opened. The same upstream deadline wraps both exchanges. HTTP status failures, response reads, protocol errors, and writes can signal health problems. The gateway returns their outcome to the caller without replay. Admission and both quota charges happen once before the request can acquire a backend lease.
+`proxy.exchange()` holds the only retry. It leases an instance, takes a circuit permit and calls `attempt()`, which returns `Fetched`, or `Refused` when the connection failed before a response stream opened. A `Refused` safe request without a body leases once more with the first instance excluded. Everything else is returned or raised, so a request the upstream may have seen is never replayed. One upstream deadline wraps both attempts, and admission and both quota charges happen before the first lease. Which outcomes count against an instance, and what restores it, are listed under [Health and failover](../README.md#health-and-failover).
 
-HTTPX pools foreground TCP connections by origin. Per-instance counters record attempts and active exchanges. HTTPX owns the socket lifecycle, so GateForge does not count connections. `Date` and `Server` come from the downstream HTTP server. The proxy preserves legal repeated end-to-end headers.
+Per-instance counters record attempts and active exchanges. HTTPX pools foreground connections by origin and owns the socket lifecycle, so GateForge does not count connections. `Date` and `Server` come from the downstream HTTP server. The proxy preserves legal repeated end-to-end headers.
 
 ## Circuit breakers
 
@@ -96,9 +97,7 @@ Credential-bearing requests bypass lookup and storage. `cache_policy` checks a b
 
 The ASGI middleware starts an active request gauge on entry and records status class and latency when the response completes or the request terminates. Its private context carries a validated or generated UUID and only bounded routing outcome fields. `access.py` owns authentication and quota events, `proxy.py` owns attempt and failover events, and the health and breaker paths own probe and transition events. Redis adapters report failures with fixed store and operation names.
 
-Metrics, counters, cache statistics and health state belong to the answering worker. Prometheus assigns a target identity at scrape time. The gateway adds no client or URL identifiers to samples. One worker per scrape target makes reset handling and aggregation straightforward. Counter rates can be summed across targets, histogram bucket rates are aggregated before quantiles, and circuit/health gauges retain per-target context when workers disagree.
-
-The analytics API uses the existing `admin` grant and versioned Pydantic schemas. `/metrics` accepts an administrator or a dedicated scrape grant with no proxy or cache privileges. `/health` publishes basic liveness. The protected analytics health endpoint evaluates configured access, service availability, initial probe evidence, and a short rate-store ping. It exposes fixed reason codes, and cache failure does not block readiness. Analytics report only process-lifetime totals and current state. Prometheus provides time series when the optional monitoring profile is running.
+Metrics, counters, cache statistics and health state belong to the answering worker, and the gateway adds no client or URL identifiers to samples. Circuit and health gauges stay per scrape target because workers can disagree. Endpoints, grants, readiness and fleet aggregation are described in [Observability and administrative analytics](../README.md#observability-and-administrative-analytics).
 
 ## Dashboard
 
@@ -113,14 +112,14 @@ flowchart LR
     S -- sample --> D[In-browser sample data, no network]
 ```
 
-Pages depend on one interface, so live and sample data render through the same components. `LiveSource` is the only code that sends a key. The sample-only build omits it and disallows network connections through CSP. The dashboard trusts the gateway for every permission decision and receives only instance ordinals in analytics. Vite dev and preview force proxied documents to downloads, apply a response-level sandbox, and strip browser-control headers. The playground uses a bounded text preview. Direct gateway clients retain the API's normal upstream semantics. Details are in the [dashboard guide](../frontend/README.md).
+Pages depend on one interface, so live and sample data render through the same components. `LiveSource` is the only code that sends a key, and the sample-only build omits it. The dashboard trusts the gateway for every permission decision. Its Vite forwarders restrict proxied documents so that upstream content cannot act as the dashboard's origin; direct gateway clients are unaffected. Details are in the [dashboard guide](../frontend/README.md).
 
 ## State
 
 | State | Where | Scope | Lost on |
 | --- | --- | --- | --- |
 | Service definitions, key records, limits | Process memory, loaded at startup | Worker | Reloaded on restart |
-| Strategy cursors, active exchanges, probe status, TCP event counters | Process memory | Worker and instance | Restart |
+| Strategy cursors, active exchanges, probe status, attempt counters | Process memory | Worker and instance | Restart |
 | Concurrency slots, request and probe HTTP connection pools | Process memory | Worker | Restart |
 | Circuit breaker states, cache counters, in-flight misses, pending invalidations | Process memory | Worker | Restart |
 | Metrics and JSON analytics counters | Process memory | Worker | Restart |
