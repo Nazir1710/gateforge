@@ -4,9 +4,16 @@ services:
     ports:
       - "127.0.0.1:${GATEFORGE_GATEWAY_PORT-8000}:8000"
     environment:
+      # demo: health checks. catalog: response caching. resilient: circuit breaker only.
       GATEFORGE_UPSTREAMS: >-
         {"demo":{"instances":["http://upstream:8001","http://upstream-b:8001"],"strategy":"round_robin",
-        "health_check":{"path":"/health","interval":0.5,"timeout":0.5,"failure_threshold":1,"recovery_threshold":2}}}
+        "health_check":{"path":"/health","interval":0.5,"timeout":0.5,"failure_threshold":1,"recovery_threshold":2}},
+        "catalog":{"instances":["http://upstream:8001","http://upstream-b:8001"],
+        "cache":{"ttl":30,"scope":"shared"}},
+        "resilient":{"instances":["http://upstream:8001","http://upstream-b:8001"],"health_check":null,
+        "circuit_breaker":{"failure_threshold":2,"recovery_timeout":2}}}
+      GATEFORGE_CACHE_BACKEND: redis
+      GATEFORGE_CACHE_REDIS_URL: redis://cache-redis:6379/0
       # Hashed key records from your shell or .env. Empty rejects every proxy request.
       GATEFORGE_API_KEYS: ${GATEFORGE_API_KEYS:-[]}
       GATEFORGE_RATE_LIMIT_BACKEND: redis
@@ -17,6 +24,9 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      # Started, not healthy: the gateway works without its cache.
+      cache-redis:
+        condition: service_started
     healthcheck:
       test:
         - CMD
@@ -59,3 +69,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 10
+  cache-redis:
+    image: redis:7-alpine
+    # Separate from the limiter's Redis so cached bodies can never crowd out quota state.
+    command: ["redis-server", "--save", "", "--appendonly", "no",
+              "--maxmemory", "32mb", "--maxmemory-policy", "allkeys-lru"]

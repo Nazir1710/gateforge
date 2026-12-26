@@ -3,6 +3,7 @@
 import asyncio
 
 from gateforge.auth import generate_key, hash_key
+from gateforge.cache import CacheEntry
 from gateforge.ratelimit import Bucket, RateLimit
 
 # High enough that tests about other behavior never meet the limiter.
@@ -107,3 +108,47 @@ class StoreContract:
     async def test_reduced_capacity_applies_to_stored_tokens(self):
         await self.take(Bucket("a", RateLimit(10, 1)))
         self.assertEqual((await self.take(Bucket("a", RateLimit(2, 1)))).tokens, (1,))
+
+
+def entry(body: bytes = b"body", stored_at: float = 1_000_000.0) -> CacheEntry:
+    return CacheEntry(200, ((b"content-type", b"text/plain"), (b"x-a", b"\xe9")), body, stored_at, 3)
+
+
+class CacheContract:
+    """Behavior both cache stores must share. Provide make_cache()."""
+
+    async def asyncSetUp(self):
+        self.cache = await self.make_cache()
+
+    async def store_one(self, service="demo", key="k", value=None, ttl=60):
+        generation, _ = await self.cache.lookup(service, key)
+        await self.cache.put(service, key, generation, value or entry(), ttl)
+        return generation
+
+    async def get(self, service="demo", key="k"):
+        return (await self.cache.lookup(service, key))[1]
+
+    async def test_round_trip_preserves_bytes(self):
+        self.assertIsNone(await self.get())
+        await self.store_one(value=entry(b"\x00\xff" * 10))
+        self.assertEqual(await self.get(), entry(b"\x00\xff" * 10))
+        self.assertIsNone(await self.get(key="other"))
+        self.assertIsNone(await self.get(service="other"))
+
+    async def test_invalidation_is_per_service(self):
+        await self.store_one("demo")
+        await self.store_one("catalog")
+        await self.cache.invalidate("demo")
+        self.assertIsNone(await self.get("demo"))
+        self.assertIsNotNone(await self.get("catalog"))
+
+    async def test_a_write_begun_before_invalidation_is_never_readable(self):
+        generation, _ = await self.cache.lookup("demo", "k")
+        await self.cache.invalidate("demo")
+        await self.cache.put("demo", "k", generation, entry(), 60)
+        self.assertIsNone(await self.get())
+
+    async def test_concurrent_writers_leave_one_whole_entry(self):
+        bodies = [bytes([index]) * 2000 for index in range(20)]
+        await asyncio.gather(*(self.store_one(value=entry(body)) for body in bodies))
+        self.assertIn((await self.get()).body, bodies)

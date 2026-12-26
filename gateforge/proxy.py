@@ -1,6 +1,8 @@
 """Bounded HTTP forwarding between the ASGI server and configured upstreams."""
 
 import asyncio
+import math
+from functools import partial
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
@@ -8,6 +10,8 @@ from fastapi import HTTPException, Request, Response
 from starlette.requests import ClientDisconnect
 
 from gateforge.balancing import BackendPool
+from gateforge.cache import STATUS_HEADER, CacheEntry, CachePlan, ResponseCache
+from gateforge.cache_policy import response_lifetime
 from gateforge.config import is_safe_relative_path, upstream_url
 
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
@@ -17,6 +21,7 @@ MAX_IN_FLIGHT = 16
 BODY_DEADLINE = 10
 UPSTREAM_DEADLINE = 15
 SAFE_RETRY_METHODS = {"GET", "HEAD", "OPTIONS"}
+SAFE_METHODS = SAFE_RETRY_METHODS
 CONNECT_FAILURES = (httpx.ConnectError, httpx.ConnectTimeout)
 PASSIVE_FAILURES = (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.WriteTimeout)
 PASSIVE_FAILURE_STATUSES = {502, 503, 504}
@@ -128,52 +133,149 @@ async def relay_response(method: str, upstream: httpx.Response) -> Response:
     return response
 
 
-async def forward(request: Request, pool: BackendPool, path: str) -> Response:
-    if not is_safe_relative_path(path):
-        raise HTTPException(400, "Invalid upstream path")
-    if not pool.has_healthy_backend():
-        raise HTTPException(503, "No healthy upstream instances")
+class UpstreamUnavailable(HTTPException):
+    """No instance may be tried, so nothing was sent."""
 
-    content = await read_body(request)
-    headers = request_headers(request)
+    def __init__(self, pool: BackendPool):
+        if not pool.has_healthy_backend():
+            super().__init__(503, "No healthy upstream instances")
+        else:
+            wait = max(1, math.ceil(pool.retry_after()))
+            super().__init__(503, "Upstream circuit open", headers={"Retry-After": str(wait)})
+
+
+async def exchange(
+    request: Request, pool: BackendPool, path: str, headers: list[tuple[bytes, bytes]],
+    content: bytes, deadline: asyncio.Timeout, cache: ResponseCache, plan: CachePlan | None,
+) -> tuple[Response, tuple[CacheEntry, float] | None]:
+    """Ask one instance, or a second after a safe connection failure.
+
+    Also returns what may be cached from the reply, if anything.
+    """
+    loop = asyncio.get_running_loop()
     can_retry = request.method in SAFE_RETRY_METHODS and not content
     failed_backend = None
     first_error = None
+    while True:
+        with pool.lease(exclude=failed_backend) as backend:
+            if backend is None:
+                if first_error is not None:
+                    raise first_error
+                raise UpstreamUnavailable(pool)
+            # No await since selection, so the circuit still accepts this attempt.
+            with backend.breaker.permit() as permit:
+                generation = backend.generation
+                try:
+                    url = upstream_url(backend.config.url, path, request.scope["query_string"])
+                except (httpx.InvalidURL, UnicodeError) as exc:
+                    raise HTTPException(400, "Invalid upstream path or query") from exc
+                received_headers = False
+                started = loop.time()
+                cacheable = None
+                try:
+                    async with request.app.state.client.stream(
+                        request.method, url, headers=headers, content=content,
+                        extensions={"trace": backend.trace},
+                    ) as upstream:
+                        received_headers = True
+                        failed_status = upstream.status_code in PASSIVE_FAILURE_STATUSES
+                        if failed_status:
+                            permit.failure()
+                        response = await relay_response(request.method, upstream)
+                        # This name belongs to the gateway.
+                        if STATUS_HEADER in response.headers:
+                            del response.headers[STATUS_HEADER]
+                        if plan is not None:
+                            allowed = response_lifetime(upstream.status_code, upstream.headers.raw,
+                                                        plan.config.ttl, cache.now())
+                            if allowed is not None:
+                                lifetime, age = allowed
+                                cacheable = (cache.entry_from(response, age), lifetime)
+                except CONNECT_FAILURES as exc:
+                    backend.observe(False, generation)
+                    permit.failure()
+                    if can_retry and failed_backend is None and not received_headers:
+                        failed_backend, first_error = backend, exc
+                        continue
+                    raise
+                except PASSIVE_FAILURES:
+                    backend.observe(False, generation)
+                    permit.failure()
+                    raise
+                except asyncio.CancelledError:
+                    # The shared deadline counts against an instance only if it had a fair
+                    # share of it. A disconnect or shutdown says nothing about the instance.
+                    if deadline.expired() and loop.time() - started >= UPSTREAM_DEADLINE / 2:
+                        permit.failure()
+                    raise
+                backend.observe(not failed_status, generation)
+                permit.success()  # Ignored if a failure was already reported.
+                return response, cacheable
+
+
+async def forward(request: Request, pool: BackendPool, path: str, *,
+                  service: str, cache: ResponseCache) -> Response:
+    """Serve from the cache where allowed, otherwise from an upstream instance."""
+    if not is_safe_relative_path(path):
+        raise HTTPException(400, "Invalid upstream path")
+
+    headers = request_headers(request)
+    cached_service = cache.enabled(service)
+    content = plan = lookup = None
+    if cached_service:
+        plan = cache.plan(service, client=request.state.client, method=request.method, path=path,
+                          query=request.scope["query_string"], headers=request.headers.raw,
+                          forwarded=headers)
+        if plan is not None:
+            content = await read_body(request)
+            if content:  # A body that no header announced.
+                plan = None
+            else:
+                headers = plan.headers
+                lookup = await cache.lookup(plan)
+                # A fresh entry is served even when no instance is reachable.
+                if lookup is not None and lookup.entry is not None:
+                    return cache.respond(lookup.entry)
+
+    if not pool.has_available_backend():
+        raise UpstreamUnavailable(pool)
+    if content is None:
+        content = await read_body(request)
+
+    # Set for writes until we learn the upstream cannot have applied them.
+    may_have_written = cached_service and request.method not in SAFE_METHODS
     try:
-        async with asyncio.timeout(UPSTREAM_DEADLINE):
-            while True:
-                with pool.lease(exclude=failed_backend) as backend:
-                    if backend is None:
-                        if first_error is not None:
-                            raise first_error
-                        raise HTTPException(503, "No healthy upstream instances")
-                    generation = backend.generation
-                    try:
-                        url = upstream_url(backend.config.url, path, request.scope["query_string"])
-                    except (httpx.InvalidURL, UnicodeError) as exc:
-                        raise HTTPException(400, "Invalid upstream path or query") from exc
-                    received_headers = False
-                    try:
-                        async with request.app.state.client.stream(
-                            request.method, url, headers=headers, content=content,
-                            extensions={"trace": backend.trace},
-                        ) as upstream:
-                            received_headers = True
-                            response = await relay_response(request.method, upstream)
-                    except CONNECT_FAILURES as exc:
-                        backend.observe(False, generation)
-                        if can_retry and failed_backend is None and not received_headers:
-                            failed_backend, first_error = backend, exc
-                            continue
-                        raise
-                    except PASSIVE_FAILURES:
-                        backend.observe(False, generation)
-                        raise
-                    backend.observe(response.status_code not in PASSIVE_FAILURE_STATUSES, generation)
-                    return response
+        # One budget for waiting on another request, the attempt and any failover.
+        async with asyncio.timeout(UPSTREAM_DEADLINE) as deadline:
+            fetch = partial(exchange, request, pool, path, headers, content, deadline, cache,
+                            plan if lookup is not None else None)
+            if lookup is None:
+                response, _ = await fetch()
+            elif plan.policy.lookup:
+                response = await cache.coalesce(plan, lookup.generation, fetch)
+            else:
+                response = await cache.fetch(plan, lookup.generation, fetch)
+        if 400 <= response.status_code < 500:
+            may_have_written = False
+    except UpstreamUnavailable:
+        may_have_written = False
+        raise
     except httpx.PoolTimeout as exc:
+        may_have_written = False
         raise HTTPException(503, "Gateway busy") from exc
     except (TimeoutError, httpx.TimeoutException) as exc:
+        if isinstance(exc, httpx.ConnectTimeout):
+            may_have_written = False
         raise HTTPException(504, "Upstream timeout") from exc
     except httpx.HTTPError as exc:
+        if isinstance(exc, httpx.ConnectError):
+            may_have_written = False
         raise HTTPException(502, "Upstream unavailable") from exc
+    finally:
+        # Before replying, so the writer reads its own write on the next request.
+        if may_have_written:
+            await cache.invalidate(service)
+
+    if cached_service and response.headers.get(STATUS_HEADER) != "HIT":
+        response.headers[STATUS_HEADER] = "MISS" if lookup is not None else "BYPASS"
+    return response

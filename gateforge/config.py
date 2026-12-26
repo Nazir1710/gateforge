@@ -13,6 +13,9 @@ import httpx
 
 from gateforge.auth import ALL_SERVICES, KeyRecord
 from gateforge.balancing import STRATEGIES, HealthConfig, InstanceConfig, ServiceConfig
+from gateforge.cache_policy import SCOPES, CacheConfig
+from gateforge.circuit import CircuitConfig
+from gateforge.memory_cache import DEFAULT_MAX_BYTES
 from gateforge.ratelimit import RateLimit
 
 DEFAULT_UPSTREAMS = '{"demo":"http://127.0.0.1:8001"}'
@@ -25,7 +28,10 @@ CLIENT_NAME = re.compile(r"[a-zA-Z0-9_.-]{1,64}")
 KEY_ID = re.compile(r"[0-9a-f]{16}")
 KEY_HASH = re.compile(r"sha256:([0-9a-f]{64})")
 REQUIRED_KEY_FIELDS = {"id", "client", "hash", "services"}
-KEY_FIELDS = REQUIRED_KEY_FIELDS | {"expires_at", "revoked"}
+KEY_FIELDS = REQUIRED_KEY_FIELDS | {"expires_at", "revoked", "admin"}
+MAX_CACHE_TTL = 86_400
+MAX_CACHE_ENTRY = 4 * 1024 * 1024
+MAX_CACHE_BYTES = 1024 * 1024 * 1024
 AMBIGUOUS_PATH = re.compile(r"[\\%;\x00-\x1f\x7f]")
 HOST_NAME = re.compile(rb"[a-zA-Z0-9._-]+")
 
@@ -94,11 +100,42 @@ def parse_health_check(raw: object) -> HealthConfig | None:
     return config
 
 
+def parse_circuit_breaker(raw: object) -> CircuitConfig | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {"failure_threshold", "recovery_timeout", "half_open_max_requests"}:
+        raise ValueError("Invalid circuit_breaker fields")
+    config = CircuitConfig(**raw)
+    if type(config.failure_threshold) is not int or not 1 <= config.failure_threshold <= 100:
+        raise ValueError("circuit_breaker failure_threshold must be an integer from 1 to 100")
+    if type(config.recovery_timeout) not in (int, float) or not 0.1 <= config.recovery_timeout <= 3600:
+        raise ValueError("circuit_breaker recovery_timeout must be 0.1 to 3600 seconds")
+    if type(config.half_open_max_requests) is not int or not 1 <= config.half_open_max_requests <= 16:
+        raise ValueError("circuit_breaker half_open_max_requests must be an integer from 1 to 16")
+    return config
+
+
+def parse_cache(raw: object) -> CacheConfig | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or "ttl" not in raw or set(raw) - {"ttl", "scope", "max_entry_bytes"}:
+        raise ValueError("cache needs ttl and allows only scope and max_entry_bytes besides")
+    config = CacheConfig(**raw)
+    if type(config.ttl) not in (int, float) or not 0.1 <= config.ttl <= MAX_CACHE_TTL:
+        raise ValueError(f"cache ttl must be 0.1 to {MAX_CACHE_TTL} seconds")
+    if config.scope not in SCOPES:
+        raise ValueError("cache scope must be 'client' or 'shared'")
+    if type(config.max_entry_bytes) is not int or not 1 <= config.max_entry_bytes <= MAX_CACHE_ENTRY:
+        raise ValueError(f"cache max_entry_bytes must be an integer from 1 to {MAX_CACHE_ENTRY}")
+    return config
+
+
 def parse_service(raw: object) -> ServiceConfig:
     if isinstance(raw, str):
         return ServiceConfig((InstanceConfig(parse_upstream(raw)),))
-    if not isinstance(raw, dict) or set(raw) - {"instances", "strategy", "health_check"}:
-        raise ValueError("Expected an upstream URL or service settings with instances, strategy and health_check")
+    if not isinstance(raw, dict) or set(raw) - {"instances", "strategy", "health_check", "circuit_breaker", "cache"}:
+        raise ValueError("Expected an upstream URL or service settings with instances, strategy, "
+                         "health_check, circuit_breaker and cache")
     strategy = raw.get("strategy", "round_robin")
     if not isinstance(strategy, str) or strategy not in STRATEGIES:
         raise ValueError("Unknown strategy. Choose round_robin, weighted_round_robin or least_active")
@@ -127,7 +164,8 @@ def parse_service(raw: object) -> ServiceConfig:
             raise ValueError("Duplicate instance URL")
         destinations.add(normalized)
         instances.append(InstanceConfig(base, weight))
-    return ServiceConfig(tuple(instances), strategy, health)
+    return ServiceConfig(tuple(instances), strategy, health,
+                         parse_circuit_breaker(raw.get("circuit_breaker", {})), parse_cache(raw.get("cache")))
 
 
 def load_routes(routes: dict[str, object] | None = None) -> dict[str, ServiceConfig]:
@@ -181,7 +219,7 @@ def parse_key_record(record: object) -> KeyRecord:
     # A misspelled field such as "revokd" must not be silently ignored.
     if set(record) - KEY_FIELDS or REQUIRED_KEY_FIELDS - set(record):
         raise ValueError(
-            "needs id, client, hash and services, and allows only expires_at and revoked besides"
+            "needs id, client, hash and services, and allows only expires_at, revoked and admin besides"
         )
 
     key_id, client, key_hash, services = (record[name] for name in ("id", "client", "hash", "services"))
@@ -208,7 +246,12 @@ def parse_key_record(record: object) -> KeyRecord:
     if not isinstance(revoked, bool):
         raise ValueError("has an invalid revoked flag (true or false)")
 
-    return KeyRecord(key_id, client, bytes.fromhex(matched[1]), frozenset(services), expires_at, revoked)
+    admin = record.get("admin", False)
+    if not isinstance(admin, bool):
+        raise ValueError("has an invalid admin flag (true or false)")
+
+    return KeyRecord(key_id, client, bytes.fromhex(matched[1]), frozenset(services),
+                     expires_at, revoked, admin)
 
 
 def load_api_keys(records: list[dict] | None = None) -> list[KeyRecord]:
@@ -298,8 +341,12 @@ def load_store_settings() -> StoreSettings:
     if backend != "redis":
         raise ValueError("GATEFORGE_RATE_LIMIT_BACKEND must be 'memory' or 'redis'")
 
-    error = "GATEFORGE_REDIS_URL must be a redis://, rediss:// or unix:// URL"
-    url = os.getenv("GATEFORGE_REDIS_URL", "")
+    return StoreSettings("redis", load_redis_url("GATEFORGE_REDIS_URL"))
+
+
+def load_redis_url(name: str) -> str:
+    error = f"{name} must be a redis://, rediss:// or unix:// URL"
+    url = os.getenv(name, "")
     try:
         parts = urlsplit(url)
         _ = parts.port  # Raises for a malformed port.
@@ -313,4 +360,23 @@ def load_store_settings() -> StoreSettings:
         or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url)
     ):
         raise ValueError(error)
-    return StoreSettings("redis", url)
+    return url
+
+
+@dataclass(frozen=True)
+class CacheSettings:
+    backend: str = "memory"
+    redis_url: str | None = field(default=None, repr=False)
+    max_bytes: int = DEFAULT_MAX_BYTES
+
+
+def load_cache_settings() -> CacheSettings:
+    backend = os.getenv("GATEFORGE_CACHE_BACKEND", "memory")
+    if backend == "redis":
+        return CacheSettings("redis", load_redis_url("GATEFORGE_CACHE_REDIS_URL"))
+    if backend != "memory":
+        raise ValueError("GATEFORGE_CACHE_BACKEND must be 'memory' or 'redis'")
+    value = os.getenv("GATEFORGE_CACHE_MAX_BYTES", str(DEFAULT_MAX_BYTES))
+    if not value.isdigit() or not 1 <= int(value) <= MAX_CACHE_BYTES:
+        raise ValueError(f"GATEFORGE_CACHE_MAX_BYTES must be from 1 to {MAX_CACHE_BYTES}")
+    return CacheSettings(max_bytes=int(value))

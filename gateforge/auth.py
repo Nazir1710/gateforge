@@ -24,6 +24,7 @@ class KeyRecord:
     services: frozenset[str]
     expires_at: float | None = None
     revoked: bool = False
+    admin: bool = False
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,7 @@ class Principal:
     client: str
     key_id: str
     services: frozenset[str]
+    admin: bool = False
 
     def allows(self, service: str) -> bool:
         return ALL_SERVICES in self.services or service in self.services
@@ -72,4 +74,4 @@ class Authenticator:
             return None
         if record.expires_at is not None and self._clock() >= record.expires_at:
             return None
-        return Principal(record.client, record.key_id, record.services)
+        return Principal(record.client, record.key_id, record.services, record.admin)

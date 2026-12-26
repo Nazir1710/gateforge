@@ -1,6 +1,7 @@
 """Private active probes with a bounded, lifespan-owned task set."""
 
 import asyncio
+import logging
 from collections.abc import Iterable
 from contextlib import asynccontextmanager
 
@@ -10,6 +11,8 @@ from gateforge.balancing import Backend
 from gateforge.config import upstream_url
 
 MAX_CONCURRENT_PROBES = 8
+
+logger = logging.getLogger(__name__)
 
 
 async def probe_backend(client: httpx.AsyncClient, backend: Backend, slots: asyncio.Semaphore) -> None:
@@ -26,6 +29,10 @@ async def probe_backend(client: httpx.AsyncClient, backend: Backend, slots: asyn
                                              timeout=policy.timeout) as reply:
                         success = reply.is_success
             except (TimeoutError, httpx.HTTPError):
+                success = False
+            except Exception as exc:
+                # An escaping error would cancel every probe and the lifespan that owns the clients.
+                logger.warning("Health probe failed unexpectedly (%s)", type(exc).__name__)
                 success = False
             backend.observe(success, generation, probe=True)
         await asyncio.sleep(policy.interval)
