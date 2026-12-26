@@ -4,12 +4,11 @@ Only real traffic moves a breaker; health probes never do. Every transition happ
 between awaits on one event loop, so no lock is needed.
 """
 
-import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-logger = logging.getLogger(__name__)
+from gateforge.observability import safely
 
 CLOSED = "closed"
 OPEN = "open"
@@ -21,6 +20,7 @@ class CircuitConfig:
     failure_threshold: int = 5
     recovery_timeout: float = 30
     half_open_max_requests: int = 1
+    failure_statuses: frozenset[int] = frozenset({502, 503, 504})
 
 
 class Permit:
@@ -55,6 +55,7 @@ class CircuitBreaker:
         # Bumped on every transition so results from an earlier state are ignored.
         self.generation = 0
         self._opened_at = 0.0
+        self.on_transition: Callable[[str, str], None] | None = None
 
     def available(self) -> bool:
         """Whether an attempt may start now. Has no side effects."""
@@ -100,10 +101,12 @@ class CircuitBreaker:
                 self._transition(OPEN)
 
     def _transition(self, state: str) -> None:
+        previous = self.state
         self.state = state
         self.generation += 1
         self.failures = 0
         self.trials = 0
         if state == OPEN:
             self._opened_at = self._clock()
-            logger.warning("An upstream circuit opened")
+        if self.on_transition is not None:
+            safely(self.on_transition, previous, state)

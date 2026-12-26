@@ -6,6 +6,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import Message, Receive, Scope, Send
 
 from gateforge.auth import KEY_HEADER
+from gateforge.observability import classify, context, metric
 from gateforge.proxy import METHODS
 from gateforge.ratelimit import Decision, StoreUnavailable
 
@@ -37,29 +38,42 @@ class ProxyRoute(APIRoute):
         state = scope["app"].state
         principal = state.authenticator.authenticate(Headers(scope=scope).getlist(KEY_HEADER))
         if principal is None:
+            metric(scope, "auth_failures_total", "proxy", "invalid_key")
+            classify(scope, "authentication")
             # One response for every cause, so it does not reveal the state of a key.
             raise HTTPException(401, "Invalid or missing API key",
                                 headers={"WWW-Authenticate": "ApiKey"})
         service = scope["path_params"]["service"]
         # Checked before existence so restricted keys cannot enumerate service names.
         if not principal.allows(service):
+            metric(scope, "auth_failures_total", "proxy", "forbidden")
+            classify(scope, "authorization")
             raise HTTPException(403, "Access to this service is not permitted")
         if service not in state.upstreams:
             raise HTTPException(404, "Unknown service")
+        observation = context(scope)
+        if observation is not None:
+            observation.service = service
 
         slots = state.proxy_slots
         if slots.locked():
+            classify(scope, "admission_busy")
             raise HTTPException(503, "Gateway busy")
         # An available semaphore acquires without yielding. Hold it through response sending.
         async with slots:
             try:
                 decision = await state.limiter.check(principal.client, service)
             except StoreUnavailable as exc:
+                metric(scope, "rate_limit_requests_total", service, "unavailable")
+                classify(scope, "rate_limiter_unavailable")
                 # Fail closed: an unmetered request is never forwarded.
                 raise HTTPException(503, "Rate limiter unavailable",
                                     headers={"Retry-After": "1"}) from exc
             if not decision.allowed:
+                metric(scope, "rate_limit_requests_total", service, "rejected")
+                classify(scope, "rate_limited")
                 raise HTTPException(429, "Rate limit exceeded", headers=decision.headers())
+            metric(scope, "rate_limit_requests_total", service, "allowed")
             # Cache entries in client scope are partitioned by this identity.
             scope.setdefault("state", {})["client"] = principal.client
             await super().handle(scope, receive, with_rate_limit_headers(send, decision))

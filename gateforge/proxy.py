@@ -13,6 +13,7 @@ from gateforge.balancing import BackendPool
 from gateforge.cache import STATUS_HEADER, CacheEntry, CachePlan, ResponseCache
 from gateforge.cache_policy import response_lifetime
 from gateforge.config import is_safe_relative_path, upstream_url
+from gateforge.observability import REQUEST_ID, classify, context, metric
 
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 MAX_BODY = 2 * 1024 * 1024
@@ -34,7 +35,7 @@ CLIENT_HEADERS_TO_REPLACE = {
     b"accept-encoding", b"content-length", b"expect", b"forwarded", b"host",
     b"x-real-ip", b"x-original-url", b"x-original-uri", b"x-rewrite-url",
     # The gateway credential stops here and is never disclosed to an upstream.
-    b"x-api-key",
+    b"x-api-key", REQUEST_ID,
 }
 
 
@@ -109,7 +110,7 @@ async def relay_response(method: str, upstream: httpx.Response) -> Response:
     lengths = [value for key, value in headers if key == b"content-length"]
     # The downstream HTTP server owns these singleton fields. Preserve raw repeated fields elsewhere.
     headers = [(key, value) for key, value in headers
-               if key not in {b"content-length", b"host", b"date", b"server"}]
+               if key not in {b"content-length", b"host", b"date", b"server", REQUEST_ID}]
 
     body = bytearray()
     if status not in {204, 205, 304} and method != "HEAD":
@@ -146,7 +147,7 @@ class UpstreamUnavailable(HTTPException):
 
 async def exchange(
     request: Request, pool: BackendPool, path: str, headers: list[tuple[bytes, bytes]],
-    content: bytes, deadline: asyncio.Timeout, cache: ResponseCache, plan: CachePlan | None,
+    content: bytes, deadline: asyncio.Timeout, cache: ResponseCache, plan: CachePlan | None, service: str,
 ) -> tuple[Response, tuple[CacheEntry, float] | None]:
     """Ask one instance, or a second after a safe connection failure.
 
@@ -172,6 +173,14 @@ async def exchange(
                 received_headers = False
                 started = loop.time()
                 cacheable = None
+                outcome = "local_error"
+                alternate = failed_backend is not None
+                observation = context(request.scope)
+                if observation is not None:
+                    observation.upstream = backend.identifier
+                    observation.retries += int(alternate)
+                if alternate:
+                    metric(request.scope, "failover_total", service, "attempted")
                 try:
                     async with request.app.state.client.stream(
                         request.method, url, headers=headers, content=content,
@@ -179,7 +188,8 @@ async def exchange(
                     ) as upstream:
                         received_headers = True
                         failed_status = upstream.status_code in PASSIVE_FAILURE_STATUSES
-                        if failed_status:
+                        breaker_config = backend.breaker.config
+                        if breaker_config is not None and upstream.status_code in breaker_config.failure_statuses:
                             permit.failure()
                         response = await relay_response(request.method, upstream)
                         # This name belongs to the gateway.
@@ -191,7 +201,9 @@ async def exchange(
                             if allowed is not None:
                                 lifetime, age = allowed
                                 cacheable = (cache.entry_from(response, age), lifetime)
+                        outcome = "failure" if response.status_code >= 500 else "success"
                 except CONNECT_FAILURES as exc:
+                    outcome = "failure"
                     backend.observe(False, generation)
                     permit.failure()
                     if can_retry and failed_backend is None and not received_headers:
@@ -199,6 +211,7 @@ async def exchange(
                         continue
                     raise
                 except PASSIVE_FAILURES:
+                    outcome = "failure"
                     backend.observe(False, generation)
                     permit.failure()
                     raise
@@ -207,7 +220,12 @@ async def exchange(
                     # share of it. A disconnect or shutdown says nothing about the instance.
                     if deadline.expired() and loop.time() - started >= UPSTREAM_DEADLINE / 2:
                         permit.failure()
+                    outcome = "failure" if deadline.expired() else "cancelled"
                     raise
+                finally:
+                    metric(request.scope, "upstream_requests_total", service, backend.identifier, outcome)
+                    if alternate:
+                        metric(request.scope, "failover_total", service, "succeeded" if outcome == "success" else "failed")
                 backend.observe(not failed_status, generation)
                 permit.success()  # Ignored if a failure was already reported.
                 return response, cacheable
@@ -221,23 +239,30 @@ async def forward(request: Request, pool: BackendPool, path: str, *,
 
     headers = request_headers(request)
     cached_service = cache.enabled(service)
+    observation = context(request.scope)
     content = plan = lookup = None
     if cached_service:
+        if observation is not None:
+            observation.cache_status = "bypass"
         plan = cache.plan(service, client=request.state.client, method=request.method, path=path,
                           query=request.scope["query_string"], headers=request.headers.raw,
                           forwarded=headers)
         if plan is not None:
             content = await read_body(request)
             if content:  # A body that no header announced.
+                cache.stats[service].bypasses += 1
                 plan = None
             else:
                 headers = plan.headers
                 lookup = await cache.lookup(plan)
+                if observation is not None and lookup is not None:
+                    observation.cache_status = "hit" if lookup.entry is not None else "miss"
                 # A fresh entry is served even when no instance is reachable.
                 if lookup is not None and lookup.entry is not None:
                     return cache.respond(lookup.entry)
 
     if not pool.has_available_backend():
+        classify(request.scope, "circuit_open" if pool.has_healthy_backend() else "no_healthy_upstream")
         raise UpstreamUnavailable(pool)
     if content is None:
         content = await read_body(request)
@@ -248,26 +273,28 @@ async def forward(request: Request, pool: BackendPool, path: str, *,
         # One budget for waiting on another request, the attempt and any failover.
         async with asyncio.timeout(UPSTREAM_DEADLINE) as deadline:
             fetch = partial(exchange, request, pool, path, headers, content, deadline, cache,
-                            plan if lookup is not None else None)
+                            plan if lookup is not None else None, service)
             if lookup is None:
                 response, _ = await fetch()
             elif plan.policy.lookup:
-                response = await cache.coalesce(plan, lookup.generation, fetch)
+                response = await cache.coalesce(plan, lookup, fetch)
             else:
-                response = await cache.fetch(plan, lookup.generation, fetch)
-        if 400 <= response.status_code < 500:
-            may_have_written = False
+                response = await cache.fetch(plan, lookup, fetch)
     except UpstreamUnavailable:
+        classify(request.scope, "circuit_open" if pool.has_healthy_backend() else "no_healthy_upstream")
         may_have_written = False
         raise
     except httpx.PoolTimeout as exc:
+        classify(request.scope, "upstream_pool_busy")
         may_have_written = False
         raise HTTPException(503, "Gateway busy") from exc
     except (TimeoutError, httpx.TimeoutException) as exc:
+        classify(request.scope, "upstream_timeout")
         if isinstance(exc, httpx.ConnectTimeout):
             may_have_written = False
         raise HTTPException(504, "Upstream timeout") from exc
     except httpx.HTTPError as exc:
+        classify(request.scope, "upstream_transport")
         if isinstance(exc, httpx.ConnectError):
             may_have_written = False
         raise HTTPException(502, "Upstream unavailable") from exc
@@ -278,4 +305,8 @@ async def forward(request: Request, pool: BackendPool, path: str, *,
 
     if cached_service and response.headers.get(STATUS_HEADER) != "HIT":
         response.headers[STATUS_HEADER] = "MISS" if lookup is not None else "BYPASS"
+    if observation is not None and cached_service:
+        observation.cache_status = response.headers[STATUS_HEADER].lower()
+    if response.status_code >= 500:
+        classify(request.scope, "upstream_status")
     return response

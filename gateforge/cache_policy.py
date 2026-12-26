@@ -21,6 +21,12 @@ BYPASS_HEADERS = {
     b"authorization", b"cookie", b"proxy-authorization", b"range", b"if-match", b"if-none-match",
     b"if-modified-since", b"if-unmodified-since", b"if-range", b"transfer-encoding", b"upgrade",
 }
+# x-api-key belongs to GateForge itself and is stripped before upstream forwarding.
+CREDENTIAL_HEADERS = frozenset({
+    b"x-authorization", b"x-auth-token", b"x-access-token", b"x-id-token",
+    b"x-session-token", b"x-service-token", b"x-client-secret", b"x-amz-security-token",
+    b"x-forwarded-authorization",
+})
 # Instructions to the cache itself. The gateway consumes them on cacheable requests, so
 # they are neither forwarded nor part of the key.
 CACHE_DIRECTIVE_HEADERS = {b"cache-control", b"pragma"}
@@ -34,6 +40,7 @@ class CacheConfig:
     ttl: float
     scope: str = CLIENT_SCOPE
     max_entry_bytes: int = 256 * 1024
+    credential_headers: frozenset[bytes] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -62,11 +69,11 @@ def seconds(arguments: list[str]) -> int | None:
     return int(arguments[0])
 
 
-def request_policy(method: str, headers: Headers) -> RequestPolicy | None:
+def request_policy(method: str, headers: Headers, credential_headers: frozenset[bytes] = frozenset()) -> RequestPolicy | None:
     """None means the cache takes no part: nothing is read and nothing is stored."""
     headers = list(headers)
     names = {key.lower() for key, _ in headers}
-    if method != "GET" or names & BYPASS_HEADERS:
+    if method != "GET" or names & (BYPASS_HEADERS | CREDENTIAL_HEADERS | credential_headers):
         return None
     if any(value.strip() != "0" for value in values(headers, b"content-length")):
         return None

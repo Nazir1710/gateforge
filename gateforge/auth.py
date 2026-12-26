@@ -25,6 +25,7 @@ class KeyRecord:
     expires_at: float | None = None
     revoked: bool = False
     admin: bool = False
+    metrics: bool = False
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class Principal:
     key_id: str
     services: frozenset[str]
     admin: bool = False
+    metrics: bool = False
 
     def allows(self, service: str) -> bool:
         return ALL_SERVICES in self.services or service in self.services
@@ -59,6 +61,15 @@ class Authenticator:
     def __len__(self) -> int:
         return len(self._records)
 
+    def has_proxy_key(self, services: Iterable[str]) -> bool:
+        names = set(services)
+        now = self._clock()
+        return bool(names) and any(
+            not record.revoked and (record.expires_at is None or now < record.expires_at)
+            and (ALL_SERVICES in record.services or not record.services.isdisjoint(names))
+            for record in self._records.values()
+        )
+
     def authenticate(self, presented: Sequence[str]) -> Principal | None:
         """Accept exactly one well-formed, known, unexpired and unrevoked key."""
         if len(presented) != 1:
@@ -74,4 +85,4 @@ class Authenticator:
             return None
         if record.expires_at is not None and self._clock() >= record.expires_at:
             return None
-        return Principal(record.client, record.key_id, record.services, record.admin)
+        return Principal(record.client, record.key_id, record.services, record.admin, record.metrics)

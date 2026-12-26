@@ -9,11 +9,11 @@ import uuid
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
-CAPACITY = 32
+CAPACITY = 64
 
 
-def command(*args, env=None, capture=False, check=True):
-    result = subprocess.run(args, env=env, text=True, capture_output=capture, check=check, timeout=300)
+def command(*args, env=None, capture=False, check=True, timeout=300):
+    result = subprocess.run(args, env=env, text=True, capture_output=capture, check=check, timeout=timeout)
     return result.stdout.strip() if capture else None
 
 
@@ -28,15 +28,15 @@ def request(address, path, key=None, method="GET"):
         return response.status, response.headers
 
 
-def until(check):
-    deadline = time.monotonic() + 8
+def until(check, timeout=8, interval=0.25):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             if check():
                 return
         except OSError:
             pass
-        time.sleep(0.25)
+        time.sleep(interval)
     raise AssertionError("Service did not reach expected state before the smoke-test deadline")
 
 
@@ -78,13 +78,13 @@ def check_breaker(compose, primary, key):
     assert [call("flaky") for _ in range(4)] == [(200, "b")] * 4
 
     # After the recovery timeout a successful trial closes the circuit.
-    until(lambda: call("echo") == (200, "a"))
+    until(lambda: call("echo") == (200, "a"), timeout=12, interval=0.5)
 
     # Refused connections fail over for GET while they open the circuit again.
     compose("stop", "upstream")
     assert [call("echo") for _ in range(6)] == [(200, "b")] * 6
     compose("start", "upstream")
-    until(lambda: call("echo") == (200, "a"))
+    until(lambda: call("echo") == (200, "a"), timeout=12, interval=0.5)
 
 
 def main():

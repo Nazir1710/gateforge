@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Phase 5 · observability and Phase 4 audit
+
+- Added protected Prometheus exposition, per-worker request and backend measurements, correlated JSON logs, administrative analytics and readiness, and a scrape-only key grant.
+- Added an optional loopback-only Prometheus and Grafana Compose profile with provisioned dashboard, file-based credentials, and a live smoke test.
+- Cache requests bypass on common credential fields and on configured service-specific credential fields. Redis fills now check the generation atomically, and background repair retries failed invalidations. Writes returning `4xx` can invalidate when the upstream might have applied them.
+- Added configurable breaker failure statuses, service and backend IDs in circuit transition logs, and bounded startup and interval jitter for health probes.
+
 ### Phase 4: caching and circuit breakers
 
 Behavior changes:

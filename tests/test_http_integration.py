@@ -52,7 +52,8 @@ class HTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         async with serve_locally(sample) as upstream:
             api_key, record = make_key(services=("demo",))
-            app = create_app({"demo": upstream}, api_keys=[record])
+            scrape_key, scrape_record = make_key("prometheus", (), metrics=True)
+            app = create_app({"demo": upstream}, api_keys=[record, scrape_record])
             with patch.dict("os.environ", {"HTTP_PROXY": "http://127.0.0.1:1", "NO_PROXY": ""}):
                 async with serve_locally(app) as gateway:
                     pooled_client = app.state.client
@@ -69,6 +70,9 @@ class HTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(response.headers.get_list("set-cookie"), ["one=1", "two=2"])
                         empty_query = await client.get("/proxy/demo/echo")
                         self.assertEqual(empty_query.json()["query"], [])
+                        scrape = await client.get("/metrics", headers={"X-API-Key": scrape_key})
+                        self.assertEqual(scrape.status_code, 200)
+                        self.assertIn('gateforge_http_request_duration_seconds_count{service="demo"} 2', scrape.text)
                     self.assertEqual(len(upstream_peers), 2)
                     self.assertEqual(upstream_peers[0], upstream_peers[1])
                     backend, = app.state.backend_pools["demo"].backends

@@ -72,7 +72,7 @@ The hard part is knowing when a copy became wrong. GateForge combines:
 
 It invalidates the whole service because it cannot know that `POST /orders` also changes `/users/7/summary`. That is safe and coarse; a write-heavy service gets few hits.
 
-The write outcome matters. After a `4xx` or a failed connection the upstream did not apply the write, so entries stay. After a timeout or a lost connection it may have, so they go. Unknown means invalidate.
+The write outcome matters. Failed connection establishment means the request was not sent, so entries stay. A timeout, a lost connection or an application error can occur after a mutation. Phase 5 therefore invalidates conservatively even on a `4xx` response.
 
 **The read-write race:**
 
@@ -82,7 +82,7 @@ write B: applies, invalidates
 read A:  reply arrives, stores old data      <- stale until TTL
 ```
 
-The fix is a **generation token** per service. The reader remembers the token from its lookup and stores under it. The write replaced the token, so that entry can never be read. Tokens are random, not counted: if Redis evicted a counter it would restart and could make old entries match again.
+The fix is a **generation token** per service. The reader remembers the token from its lookup. Phase 5 makes Redis check that token and store the entry in one operation so an old fill cannot overwrite a new one. Random tokens ensure an evicted generation cannot reappear when it is recreated. The [Phase 5 notes](phase-05.md) describe recovery when invalidation itself fails.
 
 ## Cache stampedes
 
@@ -182,7 +182,7 @@ This does not survive threads, and it says nothing about other workers. Two more
 | Opt-in caching, `client` scope by default | No accidental cross-client sharing | Fewer hits until configured |
 | TTL applies when the upstream sends no freshness headers | Works with upstreams that send none | The operator must know the service is safe to cache |
 | All forwarded headers in the key | No `Vary` mistakes | Lower hit ratio |
-| Service-wide invalidation | No stale related resources | Writes flush a lot |
+| Service-wide invalidation | Related entries miss after a successful rotation | Writes flush a lot |
 | Per-worker breaker state | No shared store on the routing path | Each worker learns separately; N workers send up to N sets of trials |
 | Breaker on by default for service objects | Protection without configuration | A behavior change for existing pools |
 | No revalidation or stale serving | Far less code to get wrong | Every expiry is a full fetch |
@@ -232,5 +232,5 @@ Tests worth reading: [`test_circuit.py`](../../tests/test_circuit.py) drives the
 17. **Where is the race in a half-open circuit, and how is it closed here?** Many tasks seeing "one slot free". Check and take happen with no `await` between them; with threads you would need a lock.
 18. **What happens to a trial that is cancelled?** It reports nothing and must return its place, or the circuit stays half-open forever.
 19. **Should breaker state be shared through Redis?** It gives faster agreement and fewer trials, but puts a dependency on the routing path and mixes different network viewpoints. Justify it with measurements first.
-20. **Invalidation failed because Redis was down, but the write succeeded. What now?** Failing the write would invite a duplicate. Remember it, retry before reading, and accept that other replicas are stale at most until TTL.
+20. **Invalidation failed because Redis was down, but the write succeeded. What now?** Failing the write would invite a duplicate. Remember the pending operation, retry it in the background, and use short TTLs to bound stale reads from other replicas.
 21. **How would you add revalidation?** Keep validators with the entry, send `If-None-Match` when stale, handle `304` by refreshing headers and lifetime, and decide what coalescing and invalidation do during it.

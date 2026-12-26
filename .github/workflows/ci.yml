@@ -50,3 +50,4 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tests/compose_smoke.py
+      - run: python3 tests/monitoring_smoke.py

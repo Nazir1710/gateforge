@@ -41,15 +41,16 @@ class MemoryCache:
         self._entries.move_to_end((service, key))
         return generation, entry
 
-    async def put(self, service: str, key: str, generation: str, entry: CacheEntry, ttl: float) -> None:
+    async def put(self, service: str, key: str, generation: str, entry: CacheEntry, ttl: float) -> bool:
         size = entry.size + len(service) + len(key) + ENTRY_OVERHEAD
         if generation != self._generation(service) or size > self.max_bytes:
-            return
+            return False
         self._remove((service, key))
         self._entries[service, key] = (entry, self._clock() + ttl, size)
         self.size += size
         while self.size > self.max_bytes:
             self._remove(next(iter(self._entries)))
+        return True
 
     async def invalidate(self, service: str) -> None:
         self._generations[service] = secrets.token_hex(8)

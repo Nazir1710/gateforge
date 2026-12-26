@@ -1,6 +1,6 @@
 # Architecture
 
-GateForge is one FastAPI application. `create_app()` builds access policies and service definitions at construction, then starts the clients, stores, backend pools, and health monitors in the application lifespan. On shutdown, probes stop first, then the HTTP clients close, then the stores.
+GateForge is one FastAPI application. `create_app()` builds access policies and service definitions at construction, then starts the clients, stores, backend pools, and health monitors in the application lifespan. Shutdown stops the probes and cache repair before closing their collaborators.
 
 | Module | Responsibility | Depends on |
 | --- | --- | --- |
@@ -20,6 +20,9 @@ GateForge is one FastAPI application. `create_app()` builds access policies and 
 | [`memory_cache.py`](../gateforge/memory_cache.py) | Byte-bounded process-local LRU | `cache` |
 | [`redis_cache.py`](../gateforge/redis_cache.py) | Shared cache entries | `cache`, `redis_store`, `redis` (optional) |
 | [`admin.py`](../gateforge/admin.py) | Cache statistics and invalidation for administrator keys | `auth` |
+| [`observability.py`](../gateforge/observability.py) | ASGI request timing, correlation IDs, completion logs, and best-effort hooks | Starlette, `metrics` |
+| [`metrics.py`](../gateforge/metrics.py) | Bounded worker counters, histograms, Prometheus text and aggregate views | standard library |
+| [`analytics.py`](../gateforge/analytics.py) | Protected read-only analytics, runtime readiness, and `/metrics` | `admin`, FastAPI, Pydantic |
 | [`keygen.py`](../gateforge/keygen.py) | Command-line key creation | `auth`, `config` |
 
 ## Request flow
@@ -83,9 +86,19 @@ Each backend holds a `CircuitBreaker` beside its health flag. They are independe
 
 `forward()` implements cache-aside. `cache_policy` decides eligibility and lifetime; `ResponseCache` coordinates a `CacheStore`; the upstream is asked only on a miss. The key hashes exactly what would be forwarded, plus the service's instance list and, in `client` scope, the client name.
 
-Each service has a random generation token. An entry is readable only while its generation is current, and a write invalidates by replacing the token. A read that was already in flight stores under the old token, so it cannot bring old data back. If Redis evicts the token, the new one matches nothing and the failure direction is a miss.
+Each service has a random generation token. A write invalidates by replacing the token. A Redis fill checks the current generation and writes its entry in one Lua script, so a pre-invalidation fill cannot replace an entry in the new generation. Eviction of a generation key creates a new token and makes prior entries miss.
 
-Coalescing is a map of in-flight futures in one worker, keyed by service, key, and generation. A request arriving after a write has a new generation and does not join an older flight.
+Coalescing is a map of in-flight futures in one worker, keyed by service, key, and generation. A local revision check also prevents reuse when an invalidation was requested during the flight. Requested invalidations mark a service dirty before I/O, and reads bypass while it is dirty. A lifespan task retries dirty invalidations at roughly one-second intervals. Other replicas can serve old values until rotation commits or TTL expires. This is best-effort cache freshness with a TTL bound, and external writes need their own invalidation or a shorter TTL.
+
+Credential-bearing requests bypass lookup and storage. `cache_policy` checks a built-in conservative header set and operator additions before consulting either cache backend. GateForge consumes correlation IDs at the edge, so they do not split cache keys or get cached in replies.
+
+## Observability and analytics
+
+The ASGI middleware starts an active request gauge on entry and records status class and latency when the response completes or the request terminates. Its private context carries a validated or generated UUID and only bounded routing outcome fields. `access.py` owns authentication and quota events, `proxy.py` owns attempt and failover events, and the health and breaker paths own probe and transition events. Redis adapters report failures with fixed store and operation names.
+
+Metrics, counters, cache statistics and health state belong to the answering worker. Prometheus assigns a target identity at scrape time. The gateway adds no client or URL identifiers to samples. One worker per scrape target makes reset handling and aggregation straightforward. Counter rates can be summed across targets, histogram bucket rates are aggregated before quantiles, and circuit/health gauges retain per-target context when workers disagree.
+
+The analytics API uses the existing `admin` grant and versioned Pydantic schemas. `/metrics` accepts an administrator or a dedicated scrape grant with no proxy or cache privileges. `/health` publishes basic liveness. The protected analytics health endpoint evaluates configured access, service availability, initial probe evidence, and a short rate-store ping. It exposes fixed reason codes, and cache failure does not block readiness. Analytics report only process-lifetime totals and current state. Prometheus provides time series when the optional monitoring profile is running.
 
 ## State
 
@@ -95,6 +108,8 @@ Coalescing is a map of in-flight futures in one worker, keyed by service, key, a
 | Strategy cursors, active exchanges, probe status, TCP event counters | Process memory | Worker and instance | Restart |
 | Concurrency slots, request and probe HTTP connection pools | Process memory | Worker | Restart |
 | Circuit breaker states, cache counters, in-flight misses, pending invalidations | Process memory | Worker | Restart |
+| Metrics and JSON analytics counters | Process memory | Worker | Restart |
+| Scraped time series and provisioned dashboard preferences | Optional local Compose volumes | Monitoring stack | Volume removal or retention |
 | Cache entries, `memory` backend | Process memory | Process | Restart, expiry, or eviction |
 | Cache entries, `redis` backend | Redis strings `gateforge:cache:{service}:*` | All replicas | Redis data loss, expiry, or eviction |
 | Buckets, `memory` backend | Process memory | Process | Restart |
@@ -114,5 +129,6 @@ Tests inject a store, a cache store, clocks, API key records, and separate reque
 - Everything from the caller is untrusted. The gateway credential ends at the gateway.
 - Redis is trusted: anyone who can write to it can reset or exhaust quotas. It holds client and service names and counters, never keys or hashes. Keep it private.
 - The cache Redis is trusted more: anyone who can write to it can forge responses, and response bodies are stored there unencrypted. Entries are a JSON header plus raw bytes, so reading one cannot execute code. Keep it private and separate from the limiter's.
-- `/admin/cache` needs a record marked `admin`. It is not rate limited; keep it off public ingress.
+- Cache administration and analytics need a record marked `admin`. Metrics also accept a scrape-only key. Keep all of these endpoints off public ingress. The Compose monitoring UIs bind to loopback, and scrape/Grafana credentials are mounted from ignored local files.
+- Structured events contain fixed fields rather than raw request data. The bundled launch command disables raw Uvicorn access logging. Apply compatible log redaction at each ingress and upstream independently.
 - Upstreams receive no client identity from the gateway and must still enforce their own policies.

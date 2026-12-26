@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from random import uniform
 from collections.abc import Iterable
 from contextlib import asynccontextmanager
 
@@ -9,16 +10,25 @@ import httpx
 
 from gateforge.balancing import Backend
 from gateforge.config import upstream_url
+from gateforge.observability import safely
 
 MAX_CONCURRENT_PROBES = 8
 
 logger = logging.getLogger(__name__)
 
 
+def probe_delay(interval: float, jitter: float, *, initial: bool = False) -> float:
+    if initial:
+        return interval * uniform(0, jitter)
+    return interval * (1 + uniform(-jitter, jitter))
+
+
 async def probe_backend(client: httpx.AsyncClient, backend: Backend, slots: asyncio.Semaphore) -> None:
     policy = backend.health_check
     assert policy is not None
     url = upstream_url(backend.config.url, policy.path[1:])
+    if policy.jitter:
+        await asyncio.sleep(probe_delay(policy.interval, policy.jitter, initial=True))
     while True:
         async with slots:
             generation = backend.generation
@@ -32,10 +42,12 @@ async def probe_backend(client: httpx.AsyncClient, backend: Backend, slots: asyn
                 success = False
             except Exception as exc:
                 # An escaping error would cancel every probe and the lifespan that owns the clients.
-                logger.warning("Health probe failed unexpectedly (%s)", type(exc).__name__)
+                safely(logger.warning, "Health probe failed unexpectedly (%s)", type(exc).__name__)
                 success = False
             backend.observe(success, generation, probe=True)
-        await asyncio.sleep(policy.interval)
+            if backend.on_probe_result is not None:
+                safely(backend.on_probe_result, success)
+        await asyncio.sleep(probe_delay(policy.interval, policy.jitter))
 
 
 @asynccontextmanager

@@ -15,17 +15,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--service", action="append", default=[],
                         help="service this key may call (repeatable; '*' allows every service)")
     parser.add_argument("--admin", action="store_true",
-                        help="allow cache statistics and invalidation under /admin")
+                        help="allow administrative routes and metrics")
+    parser.add_argument("--metrics", action="store_true", help="allow Prometheus scrapes at /metrics")
     parser.add_argument("--expires-days", type=int, help="lifetime in days; omit for no expiry")
     args = parser.parse_args(argv)
-    if not args.service and not args.admin:
-        parser.error("give at least one --service, or --admin")
+    if not args.service and not args.admin and not args.metrics:
+        parser.error("give at least one --service, --admin or --metrics")
 
     key_id, api_key = generate_key()
     record = {"id": key_id, "client": args.client, "hash": f"sha256:{hash_key(api_key).hex()}",
               "services": args.service}
     if args.admin:
         record["admin"] = True
+    if args.metrics:
+        record["metrics"] = True
     try:
         if args.expires_days is not None:
             if args.expires_days <= 0:
