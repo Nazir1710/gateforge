@@ -84,10 +84,10 @@ export async function getJson<T>(path: string, options: CallOptions = {}): Promi
 }
 
 /** Analytics models are versioned; refuse to guess at a shape this build does not know. */
-export async function getVersioned<T extends { schema_version: 1 }>(path: string, options: CallOptions): Promise<T> {
-  const body = await getJson<T>(path, options);
-  if (body.schema_version !== 1) {
-    throw new ApiError("contract", `${path} returned an unsupported schema version`);
+export async function getVersioned<T>(path: string, options: CallOptions, validate: (value: unknown) => value is T): Promise<T> {
+  const body = await getJson<unknown>(path, options);
+  if (!validate(body)) {
+    throw new ApiError("contract", `${path} returned an unsupported response shape`);
   }
   return body;
 }

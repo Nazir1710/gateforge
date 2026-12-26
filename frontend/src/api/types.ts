@@ -1,7 +1,7 @@
 /**
  * Response models of the GateForge endpoints this dashboard reads. They mirror the
- * Pydantic models in gateforge/analytics.py; `npm run e2e` compares the field lists
- * below with the running gateway's OpenAPI schema.
+ * Pydantic models in gateforge/analytics.py. The checks below validate live responses
+ * and are compared with the gateway's OpenAPI schema by `npm run e2e`.
  */
 
 export interface PublicHealth {
@@ -88,28 +88,64 @@ export interface Overview {
   cache: CacheCounters;
 }
 
-type Fields<T> = Record<keyof T, true>;
+type Model = "Overview" | "Services" | "ServiceSnapshot" | "BackendSnapshot" | "Traffic" | "Quotas" | "Cache";
+type Field = { type: "integer" | "number" | "string" | "boolean" | "null" }
+  | { const: string | number } | { enum: readonly string[] } | { model: Model }
+  | { items: Field } | { anyOf: readonly Field[] } | { statusClasses: true };
+type Fields<T> = Record<keyof T, Field>;
 
-/** Every field of each model, checked by the compiler against the interfaces above. */
+const integer = { type: "integer" } as const;
+const string = { type: "string" } as const;
+const boolean = { type: "boolean" } as const;
+const version = { schema_version: { const: 1 }, scope: { const: "worker" } } as const;
+const snapshot = { requests: { model: "Traffic" }, rate_limit: { model: "Quotas" } } as const;
+
 export const MODEL_FIELDS = {
   Overview: {
-    schema_version: true, scope: true, live: true, ready: true, reason: true, version: true,
-    uptime_seconds: true, service_count: true, routable_service_count: true, upstream_count: true,
-    healthy_upstream_count: true, active_requests: true, incoming_requests: true, requests: true,
-    rate_limit: true, cache: true,
+    ...version, ...snapshot, live: boolean, ready: boolean, version: string,
+    reason: { enum: ["ready", "starting", "no_services", "no_proxy_keys", "no_routable_service", "rate_limiter_unavailable"] },
+    uptime_seconds: { type: "number" }, service_count: integer, routable_service_count: integer,
+    upstream_count: integer, healthy_upstream_count: integer, active_requests: integer,
+    incoming_requests: integer, cache: { model: "Cache" },
   } satisfies Fields<Overview>,
-  Services: { schema_version: true, scope: true, services: true } satisfies Fields<Services>,
+  Services: { ...version, services: { items: { model: "ServiceSnapshot" } } } satisfies Fields<Services>,
   ServiceSnapshot: {
-    schema_version: true, scope: true, service: true, strategy: true, requests: true, rate_limit: true,
-    cache: true, upstreams: true,
+    ...version, ...snapshot, service: string, strategy: { enum: ["round_robin", "weighted_round_robin", "least_active"] },
+    cache: { anyOf: [{ model: "Cache" }, { type: "null" }] }, upstreams: { items: { model: "BackendSnapshot" } },
   } satisfies Fields<ServiceSnapshot>,
   BackendSnapshot: {
-    id: true, healthy: true, routable: true, circuit: true, active_requests: true, request_attempts: true,
-    request_failures: true,
+    id: string, healthy: boolean, routable: boolean, circuit: { enum: ["disabled", "closed", "open", "half_open"] },
+    active_requests: integer, request_attempts: integer, request_failures: integer,
   } satisfies Fields<BackendSnapshot>,
-  Traffic: { completed: true, errors: true, status_classes: true } satisfies Fields<Traffic>,
-  Quotas: { allowed: true, rejected: true, unavailable: true } satisfies Fields<Quotas>,
+  Traffic: { completed: integer, errors: integer, status_classes: { statusClasses: true } } satisfies Fields<Traffic>,
+  Quotas: { allowed: integer, rejected: integer, unavailable: integer } satisfies Fields<Quotas>,
   Cache: {
-    hits: true, misses: true, bypasses: true, stores: true, coalesced: true, errors: true,
+    hits: integer, misses: integer, bypasses: integer, stores: integer, coalesced: integer, errors: integer,
   } satisfies Fields<CacheCounters>,
 };
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isField(field: Field, value: unknown): boolean {
+  if ("model" in field) return matchesModel(field.model, value);
+  if ("items" in field) return Array.isArray(value) && value.every((item: unknown) => isField(field.items, item));
+  if ("anyOf" in field) return field.anyOf.some((option) => isField(option, value));
+  if ("enum" in field) return typeof value === "string" && field.enum.includes(value);
+  if ("const" in field) return field.const === value;
+  if ("statusClasses" in field) {
+    return isObject(value) && ["1xx", "2xx", "3xx", "4xx", "5xx", "other"].every((key) => isField(integer, value[key]));
+  }
+  if (field.type === "null") return value === null;
+  if (field.type === "integer") return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  if (field.type === "number") return typeof value === "number" && Number.isFinite(value) && value >= 0;
+  return typeof value === field.type;
+}
+
+function matchesModel(model: Model, value: unknown): boolean {
+  return isObject(value) && Object.entries(MODEL_FIELDS[model]).every(([key, field]) => isField(field, value[key]));
+}
+
+export const isOverview = (value: unknown): value is Overview => matchesModel("Overview", value);
+export const isServices = (value: unknown): value is Services => matchesModel("Services", value);

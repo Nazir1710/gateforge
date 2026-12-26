@@ -1,7 +1,7 @@
-import { ApiError, assertFromGateway, call, getVersioned } from "./client";
+import { ApiError, assertFromGateway, call, getVersioned, TIMEOUT_MS } from "./client";
 import { summarizeMetrics } from "./prometheus";
 import type { GatewaySource, ProxyRequest, ProxyResult, Snapshot } from "./source";
-import type { Overview, Services } from "./types";
+import { isOverview, isServices } from "./types";
 import { proxyUrl } from "../lib/validate";
 
 export interface Keys {
@@ -10,6 +10,26 @@ export interface Keys {
 }
 
 const MAX_SHOWN = 100_000;
+
+async function previewBody(response: Response): Promise<{ body: string; truncated: boolean }> {
+  if (!response.body) return { body: "", truncated: false };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let body = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      body += decoder.decode(value, { stream: !done });
+      if (body.length > MAX_SHOWN) {
+        void reader.cancel().catch(() => undefined);
+        return { body: body.slice(0, MAX_SHOWN), truncated: true };
+      }
+      if (done) return { body, truncated: false };
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 export class LiveSource implements GatewaySource {
   readonly mode = "live";
@@ -27,9 +47,9 @@ export class LiveSource implements GatewaySource {
   async snapshot(signal: AbortSignal): Promise<Snapshot> {
     const options = { key: this.adminKey(), signal };
     // One request first: a bad key then fails once instead of three times.
-    const overview = await getVersioned<Overview>("/admin/analytics/overview", options);
+    const overview = await getVersioned("/admin/analytics/overview", options, isOverview);
     const [services, metrics] = await Promise.all([
-      getVersioned<Services>("/admin/analytics/services", options),
+      getVersioned("/admin/analytics/services", options, isServices),
       call("/metrics", options).then((response) => response.text()),
     ]);
     return { overview, services: services.services, metrics: summarizeMetrics(metrics), fetchedAt: Date.now() };
@@ -48,7 +68,7 @@ export class LiveSource implements GatewaySource {
 
     const started = performance.now();
     let response: Response;
-    let body: string;
+    let preview: Awaited<ReturnType<typeof previewBody>>;
     try {
       response = await fetch(proxyUrl(request), {
         method: request.method,
@@ -59,9 +79,9 @@ export class LiveSource implements GatewaySource {
         redirect: "manual",
         referrerPolicy: "no-referrer",
         cache: "no-store",
-        signal,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
       });
-      body = await response.text();
+      preview = await previewBody(response);
     } catch (error) {
       if (signal.aborted) throw error;
       throw new ApiError("network", "The gateway cannot be reached");
@@ -71,8 +91,7 @@ export class LiveSource implements GatewaySource {
       status: response.status,
       durationMs: performance.now() - started,
       headers: [...response.headers],
-      body: body.slice(0, MAX_SHOWN),
-      truncated: body.length > MAX_SHOWN,
+      ...preview,
       simulated: false,
     };
   }

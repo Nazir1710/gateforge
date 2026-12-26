@@ -10,9 +10,9 @@ GateForge is a backend portfolio project. Each phase should include tests and an
 | 4. Caching and circuit breakers | Implemented | Opt-in response caching in memory or Redis with invalidation and request coalescing, and a circuit breaker per upstream instance. [Phase 4 notes](learning/phase-04.md) |
 | 5. Observability | Implemented | Correlated JSON logs, bounded Prometheus metrics, authenticated worker analytics and readiness, optional Grafana stack, and Phase 4 audit fixes. [Phase 5 notes](learning/phase-05.md) |
 | 6. Dashboard | Implemented | React dashboard with live and sample-data modes over the existing endpoints, a restricted API playground, unit and browser tests, and same-origin and static hosting instructions. [Phase 6 notes](learning/phase-06.md) |
-| 7. Release review | Next | Verify release packaging and hosted CI, review TLS and ingress/egress controls, document self-hosting operations, and measure performance with a reproducible load test. Any public demo must use fixed sample upstreams and restricted functionality. |
+| 7. Release review | Locally verified | Browser containment, clean installs, backend and browser integration, Docker monitoring, dependency and history scans, and [reproducible benchmarks](BENCHMARKS.md). Hosted CI and publication are tracked in the [release checklist](RELEASE.md). |
 
-Phase 7 can use the Phase 5 histogram, health and error counters to define and measure SLIs. Record measurements before choosing performance targets. Distributed tracing, historical analytics APIs, and fleet-wide readiness are deferred.
+Record workload-specific measurements before choosing performance targets. Distributed tracing, historical analytics APIs, and fleet-wide readiness are deferred. The public demo is a separate offline build and uses simulated traffic.
 
 ## Deferred from Phase 6
 

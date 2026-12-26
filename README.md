@@ -1,6 +1,8 @@
 # GateForge
 
-GateForge is a Python 3.11+ API gateway built with FastAPI, Uvicorn, and async HTTPX. It authenticates and meters requests, then routes them to an eligible instance of an operator-configured service. It includes memory or Redis token buckets, load balancing, health checks, bounded failover, circuit breakers, opt-in caching, and protected observability. The local examples bind to loopback. A network deployment needs TLS, ingress limits, and an operator review.
+GateForge is an MIT-licensed API gateway built with Python 3.11+, FastAPI, Uvicorn, and async HTTPX. It authenticates and meters requests, then routes them to an eligible instance of an operator-configured service. It includes memory or Redis token buckets, load balancing, health checks, bounded failover, circuit breakers, opt-in caching, and protected observability. The local examples bind to loopback. A network deployment needs TLS, ingress limits, and an operator review.
+
+[Architecture](docs/ARCHITECTURE.md) · [Benchmark results](docs/BENCHMARKS.md) · [Portfolio notes](docs/PORTFOLIO.md) · [Release checklist](docs/RELEASE.md)
 
 ## Dashboard
 
@@ -9,10 +11,10 @@ An optional React dashboard in [`frontend/`](frontend/) shows the gateway's serv
 ![Dashboard overview in live mode](docs/screenshots/overview.png)
 
 ```bash
-cd frontend && npm ci && npm run dev   # with a gateway on 127.0.0.1:8000
+cd frontend && nvm use && npm ci && npm run dev   # with a gateway on 127.0.0.1:8000
 ```
 
-It has a **live** mode that uses your keys and a clearly labelled **sample data** mode that needs no gateway. `npm run build:demo` produces a sample-only static site. See the [dashboard guide](frontend/README.md) for setup, security and hosting, and the [screenshots](docs/screenshots/).
+It has a **live** mode that uses your keys and a clearly labelled **sample data** mode that needs no gateway. Live dev and preview contain upstream documents behind a download and sandbox policy. `npm run build:demo` produces the static public-demo artifact. See the [dashboard guide](frontend/README.md) for runtime requirements, setup, security and hosting, and the [screenshots](docs/screenshots/).
 
 ## Quick start
 
@@ -359,4 +361,4 @@ python3 tests/compose_smoke.py
 python3 tests/monitoring_smoke.py
 ```
 
-See the [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), learning notes for [Phase 1](docs/learning/phase-01.md), [Phase 2](docs/learning/phase-02.md), [Phase 3](docs/learning/phase-03.md), [Phase 4](docs/learning/phase-04.md), [Phase 5](docs/learning/phase-05.md), and [Phase 6](docs/learning/phase-06.md), and the [changelog](CHANGELOG.md).
+See the [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md), [roadmap and learning notes](docs/ROADMAP.md), and [changelog](CHANGELOG.md).
