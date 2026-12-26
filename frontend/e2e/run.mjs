@@ -7,16 +7,16 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { cp, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createSocket } from "node:net";
-import { tmpdir } from "node:os";
-import { dirname, extname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
 
+import { checkDemo } from "./demo.mjs";
 import { MODEL_FIELDS } from "../src/api/types.ts";
 
 const frontend = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -68,26 +68,6 @@ const reachable = (url) => until(async () => (await fetch(url)).ok, url);
 function makeKey(client, ...args) {
   const made = execFileSync(python, ["-m", "gateforge.keygen", "--client", client, ...args], { cwd: root });
   return JSON.parse(made.toString());
-}
-
-/** A plain static host, serving the demo build from a sub-path as GitHub Pages would. */
-async function staticHost(directory) {
-  const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
-  const server = createServer(async (request, response) => {
-    const path = new URL(request.url, "http://host").pathname;
-    try {
-      const file = join(directory, path.endsWith("/") ? `${path}index.html` : path);
-      const body = await readFile(file);
-      response.writeHead(200, { "Content-Type": types[extname(file)] ?? "application/octet-stream" });
-      response.end(body);
-    } catch {
-      response.writeHead(404).end();
-    }
-  });
-  servers.push(server);
-  const port = await freePort();
-  await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
-  return `http://127.0.0.1:${port}`;
 }
 
 const step = (name) => console.log(`- ${name}`);
@@ -442,44 +422,7 @@ async function main() {
     await shot("gateway-down");
     await context.close();
 
-    step("The public demo build works from a sub-path and makes no API calls");
-    const site = await mkdtemp(join(tmpdir(), "gateforge-site-"));
-    try {
-      const built = join(frontend, "dist-demo");
-      const assets = new Set(["/GateForge/"]);
-      for (const file of await readdir(built, { recursive: true, withFileTypes: true })) {
-        if (!file.isFile()) continue;
-        const path = join(file.parentPath, file.name);
-        assets.add(`/GateForge/${relative(built, path)}`);
-        if (/\.(html|js|css)$/.test(file.name)) {
-          assert.ok(!/gf_[0-9a-f]{16}_[A-Za-z0-9_-]{43}/.test(await readFile(path, "utf8")), "demo bundle has no API keys");
-        }
-      }
-      await cp(built, join(site, "GateForge"), { recursive: true });
-      const host = await staticHost(site);
-      const visitor = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-      const demo = await visitor.newPage();
-      const requested = [];
-      demo.on("request", (request) => requested.push({ url: new URL(request.url()), kind: request.resourceType() }));
-      const sockets = [];
-      demo.on("websocket", (socket) => sockets.push(new URL(socket.url()).origin));
-      demo.on("pageerror", (error) => problems.push(`demo page error: ${error.message}`));
-      demo.on("console", (message) => message.type() === "error" && problems.push(`demo: ${message.text()}`));
-      await demo.goto(`${host}/GateForge/`);
-      await demo.getByText("Sample data only").waitFor();
-      await demo.getByText("Service health").first().waitFor();
-      assert.equal(await demo.getByRole("button", { name: /Keys/ }).count(), 0);
-      assert.equal(await demo.locator('input[type="password"]').count(), 0);
-      await demo.getByRole("link", { name: "API playground" }).click();
-      await demo.getByRole("button", { name: "Send request" }).click();
-      await demo.getByText("Simulated response. No request was sent.").waitFor();
-      assert.ok(requested.every(({ url, kind }) => url.origin === host && assets.has(url.pathname)
-        && !["fetch", "xhr", "eventsource"].includes(kind)), "demo loads only its static assets from its own origin");
-      assert.deepEqual(sockets, []);
-      await visitor.close();
-    } finally {
-      await rm(site, { recursive: true, force: true });
-    }
+    await checkDemo(browser);
   } finally {
     await browser.close();
   }

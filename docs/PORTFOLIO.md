@@ -14,11 +14,11 @@ GateForge is an MIT-licensed API gateway built to demonstrate backend engineerin
 
 The gateway uses Python, FastAPI, Uvicorn, HTTPX, and optional Redis. Docker Compose reproduces the local stack. Prometheus and Grafana are optional. Authentication and quota checks run once before cache lookup and backend selection. Sharing quota state in Redis and keeping health and metrics worker-local make the consistency and aggregation boundaries explicit. [Architecture](ARCHITECTURE.md)
 
-## Verified release checks
+## Locally verified release checks
 
 - 220 backend tests passed with Redis on Python 3.11 and 3.12. All 220 also passed on Python 3.11 with the minimum supported Redis client. The clean install without the Redis extra passed 180 tests and skipped 40 Redis-dependent tests.
 - 55 frontend unit tests passed. Lint, type checks, both production builds, and Chrome integration passed on Node 22.24.0. Clean Python and npm installs, Compose, the monitoring smoke test, and workflow linting passed locally.
-- At concurrency four with 1,024-byte responses on one local i5-8365U host, basic authenticated forwarding measured 543.6–553.1 req/s. The warm memory cache measured 689.5–692.8 req/s and the paired uncached route measured 456.1–461.2 req/s. Across the two stopped-instance windows, the surviving origin served all 2,723 requests successfully. These were two short loopback windows per scenario. [Method, raw data, and latency percentiles](BENCHMARKS.md)
+- At concurrency four with 1,024-byte responses on one local i5-8365U host, basic authenticated forwarding measured 543.6–553.0 req/s. The warm memory cache measured 689.5–692.8 req/s and the paired uncached route measured 456.1–461.2 req/s. Across the two stopped-instance windows, the surviving origin served all 2,723 requests successfully. These were two short loopback windows per scenario. [Method, raw data, and latency percentiles](BENCHMARKS.md)
 
 ## Resume bullets
 

@@ -188,7 +188,7 @@ class ObservabilityTests(unittest.IsolatedAsyncioTestCase):
         health = await client.get(ANALYTICS + "/health", headers=self.headers(self.admin))
         self.assertEqual((health.status_code, health.json()["ready"], health.json()["reason"]),
                          (503, False, "no_routable_service"))
-        self.assertEqual((await client.get("/health")).json(), {"status": "ok", "version": "0.1.0"})
+        self.assertEqual((await client.get("/health")).json(), {"status": "ok", "version": "0.2.0"})
 
     async def test_readiness_waits_for_probe_and_records_health_check_result(self):
         release, started = asyncio.Event(), asyncio.Event()

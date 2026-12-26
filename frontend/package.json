@@ -1,7 +1,7 @@
 {
   "name": "gateforge-dashboard",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "engines": {
     "node": "^22.18.0 || ^24.0.0"
@@ -14,7 +14,9 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
-    "e2e": "node e2e/run.mjs"
+    "e2e": "node e2e/run.mjs",
+    "build:pages": "npm run build:demo -- --base /gateforge/",
+    "e2e:demo": "node e2e/demo.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.96.0",
