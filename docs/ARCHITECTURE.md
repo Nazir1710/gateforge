@@ -100,6 +100,21 @@ Metrics, counters, cache statistics and health state belong to the answering wor
 
 The analytics API uses the existing `admin` grant and versioned Pydantic schemas. `/metrics` accepts an administrator or a dedicated scrape grant with no proxy or cache privileges. `/health` publishes basic liveness. The protected analytics health endpoint evaluates configured access, service availability, initial probe evidence, and a short rate-store ping. It exposes fixed reason codes, and cache failure does not block readiness. Analytics report only process-lifetime totals and current state. Prometheus provides time series when the optional monitoring profile is running.
 
+## Dashboard
+
+`frontend/` is a separate single-page application. It adds no gateway code or endpoint.
+
+```mermaid
+flowchart LR
+    B[Browser pages] --> S{GatewaySource}
+    S -- live --> P[Same-origin forwarder: Vite or nginx]
+    P --> A["/admin/analytics, /metrics (admin key)"]
+    P --> X["/proxy/{service}/{path} (proxy key)"]
+    S -- sample --> D[In-browser sample data, no network]
+```
+
+Pages depend on one interface, so live and sample data render through the same components. `LiveSource` is the only code that sends a key. The sample-only build omits it and forbids network connections. The dashboard trusts the gateway for every permission decision and receives instance ordinals, never upstream addresses. Details are in the [dashboard guide](../frontend/README.md).
+
 ## State
 
 | State | Where | Scope | Lost on |

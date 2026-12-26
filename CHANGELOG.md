@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Phase 6 · dashboard
+
+- Added `frontend/`: a React and TypeScript dashboard with overview, services, upstream health, API playground, rate limiting, cache and documentation pages, dark and light themes.
+- Live mode reads the existing analytics, metrics, cache and proxy endpoints with keys held in memory. A labelled sample-data mode and a sample-only static build need no gateway.
+- Added unit tests, a Chrome end-to-end test against a real gateway, and a `frontend` CI job.
+- No gateway code, API or dependency changed.
+
 ### Phase 5 · observability and Phase 4 audit
 
 - Added protected Prometheus exposition, per-worker request and backend measurements, correlated JSON logs, administrative analytics and readiness, and a scrape-only key grant.

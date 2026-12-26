@@ -9,9 +9,18 @@ GateForge is a backend portfolio project. Each phase should include tests and an
 | 3. Upstream resilience | Implemented | Round robin, smooth weighted round robin, least active requests, active and passive health, bounded safe failover, and a multi-upstream Compose smoke test. [Phase 3 notes](learning/phase-03.md) |
 | 4. Caching and circuit breakers | Implemented | Opt-in response caching in memory or Redis with invalidation and request coalescing, and a circuit breaker per upstream instance. [Phase 4 notes](learning/phase-04.md) |
 | 5. Observability | Implemented | Correlated JSON logs, bounded Prometheus metrics, authenticated worker analytics and readiness, optional Grafana stack, and Phase 4 audit fixes. [Phase 5 notes](learning/phase-05.md) |
-| 6. Backend release review | Next | Verify release packaging and hosted CI, review TLS and ingress/egress controls, document self-hosting operations, and measure performance with a reproducible load test. Any public demo must use fixed sample upstreams and restricted functionality. |
+| 6. Dashboard | Implemented | React dashboard with live and sample-data modes over the existing endpoints, a restricted API playground, unit and browser tests, and same-origin and static hosting instructions. [Phase 6 notes](learning/phase-06.md) |
+| 7. Release review | Next | Verify release packaging and hosted CI, review TLS and ingress/egress controls, document self-hosting operations, and measure performance with a reproducible load test. Any public demo must use fixed sample upstreams and restricted functionality. |
 
-Phase 6 can use the Phase 5 histogram, health and error counters to define and measure SLIs. Record measurements before choosing performance targets. Distributed tracing, historical analytics APIs, and fleet-wide readiness are deferred.
+Phase 7 can use the Phase 5 histogram, health and error counters to define and measure SLIs. Record measurements before choosing performance targets. Distributed tracing, historical analytics APIs, and fleet-wide readiness are deferred.
+
+## Deferred from Phase 6
+
+Not scheduled.
+
+- Showing configured quotas, cache policy and backend types would need the gateway to report them.
+- Live mode from another origin would need a deliberate CORS policy in the gateway.
+- Browser checks in Firefox and Safari.
 
 ## Deferred from Phase 4
 
