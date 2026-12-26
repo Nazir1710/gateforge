@@ -2,6 +2,23 @@
 
 The gateway, Python package and dashboard metadata use `0.2.0`. Use the [v0.2.0 release notes](RELEASE-NOTES-v0.2.0.md) for the GitHub release. Public operations require maintainer approval.
 
+## Local release gate
+
+Run the backend suite against a disposable Redis and from a default Python install. Run both Docker smoke tests with a current Compose CLI. The monitoring smoke test queries all eight provisioned panels through Grafana's datasource and requires a cache-hit sample of 50% from paired hits and misses. [Backend and Docker commands](../README.md#development)
+
+With the Node version from `frontend/.nvmrc`, run the browser checks from a fresh checkout. The Pages build writes to the same output directory as the generic demo build, so use a separate checkout if the manual lab is serving the generic build.
+
+```bash
+cd frontend
+npm ci
+npm run lint && npm run typecheck && npm test
+npm run build && npm run build:demo && npm run e2e
+npm run build:pages && npm run e2e:demo
+npm audit --audit-level=low
+```
+
+Check the Python dependency advisories and run a redacted secret scan over Git history, the release tree, and the built artifacts. Host credentials for the lab stay in the ignored `.manual-testing/` directory. [Manual acceptance and Grafana verification](MANUAL_TESTING.md)
+
 ## Publish the source and verify hosted CI
 
 1. Confirm `origin` points to the intended GitHub repository. For the existing origin, fetch and confirm that the remote branch is an ancestor of the local release. If histories have diverged, review the remote changes before continuing.

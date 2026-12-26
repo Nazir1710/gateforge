@@ -62,8 +62,20 @@ export async function checkDemo(browser) {
     await demo.getByRole("link", { name: "API playground" }).click();
     assert.equal(new URL(demo.url()).pathname, "/gateforge/");
     await demo.reload();
-    await demo.getByRole("button", { name: "Send request" }).click();
+    const send = () => demo.getByRole("button", { name: "Send request" }).click();
+    const expectMiss = () => demo.getByText("Not in the cache.", { exact: false }).waitFor();
+    await send();
     await demo.getByText("Simulated response. No request was sent.").waitFor();
+    await expectMiss();
+    await send();
+    await demo.getByText("Answered from the cache", { exact: false }).waitFor();
+    await demo.getByRole("link", { name: "Cache", exact: true }).click();
+    await demo.getByRole("button", { name: "Invalidate" }).click();
+    await demo.getByRole("button", { name: "Clear cache" }).click();
+    await demo.getByText("Simulated: cleared the sample cache of catalog.").waitFor();
+    await demo.getByRole("link", { name: "API playground" }).click();
+    await send();
+    await expectMiss();
     assert.ok(requested.every(({ url, kind }) => url.origin === host && assets.has(url.pathname)
       && !["fetch", "xhr", "eventsource"].includes(kind)), "demo loads only its static assets from its own origin");
     assert.deepEqual(sockets, []);
