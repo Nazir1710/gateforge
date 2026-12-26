@@ -21,7 +21,7 @@ Check the Python dependency advisories and run a redacted secret scan over Git h
 
 ## Publish the source and verify hosted CI
 
-1. Confirm `origin` points to the intended GitHub repository. For the existing origin, fetch and confirm that the remote branch is an ancestor of the local release. If histories have diverged, review the remote changes before continuing.
+1. Confirm `origin` points to [Nazir1710/gateforge](https://github.com/Nazir1710/gateforge). Fetch and confirm that the remote branch is an ancestor of the local release. If histories have diverged, review the remote changes before continuing.
 2. Push the prepared local `main` without force, using the repository's normal pull request process if branch protection requires it. Confirm `main` is the default branch. For an existing private repository, review Settings → General → Danger Zone → Change repository visibility before making it public. Enable private vulnerability reporting.
 3. In Actions, open **GateForge verification** on `main` for the release SHA and wait for every job to pass.
 
@@ -35,7 +35,7 @@ gh run watch RUN_ID --exit-status
 
 ## Deploy the offline demo
 
-In Settings → Pages, choose **GitHub Actions** as the source. Keep the project repository name `gateforge` for the configured `/gateforge/` asset path. Configure the `github-pages` environment for `main`. Dispatch the workflow after hosted CI passes and deployment is approved.
+In Settings → Pages, choose **GitHub Actions** as the source. The project site is configured for the `/gateforge/` asset path at `https://nazir1710.github.io/gateforge/`. Configure the `github-pages` environment for `main`. Dispatch the workflow after hosted CI passes and deployment is approved.
 
 ```bash
 gh workflow run pages.yml --ref main
