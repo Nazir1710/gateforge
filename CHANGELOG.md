@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Consolidated the public release documentation and moved personal study and portfolio notes out of the working tree.
+- Documented AI assistance and excluded local agent and AWS configuration from Git.
+
 ## v0.2.0
 
 ### Pre-release review

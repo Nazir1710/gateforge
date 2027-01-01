@@ -6,7 +6,7 @@ GateForge is an MIT-licensed API gateway built with FastAPI and async HTTPX. It 
 
 **Offline demo** [Open the sample-data dashboard](https://nazir1710.github.io/gateforge/).
 
-[Quick start](#quick-start) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) · [Portfolio](docs/PORTFOLIO.md) · [Tests](#development) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Quick start](#quick-start) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) · [Tests](#development) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [v0.2.0 release](https://github.com/Nazir1710/gateforge/releases/tag/v0.2.0)
 
 ## Features
 
@@ -442,4 +442,8 @@ npm run build:pages && npm run e2e:demo
 
 Use the [manual acceptance lab](docs/MANUAL_TESTING.md) to start both dashboards, monitoring, and two local gateways with reproducible fault and recovery scenarios.
 
-See the [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md), [roadmap and learning notes](docs/ROADMAP.md), and [changelog](CHANGELOG.md).
+See the [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md), [roadmap](docs/ROADMAP.md), and [changelog](CHANGELOG.md).
+
+## Development acknowledgement
+
+GateForge was developed with AI assistance, including Claude. The commit history records that assistance where applicable.

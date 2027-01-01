@@ -12,3 +12,6 @@ keys.json
 .pytest_cache/
 .coverage
 /.manual-testing/
+/.agents/
+/.codex/
+/.aws/

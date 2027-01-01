@@ -1,12 +1,12 @@
-# GateForge v0.2.0 publication checklist
+# Release guide
 
-The gateway, Python package and dashboard metadata use `0.2.0`. Use the [v0.2.0 release notes](RELEASE-NOTES-v0.2.0.md) for the GitHub release. Public operations require maintainer approval.
+[v0.2.0 on GitHub](https://github.com/Nazir1710/gateforge/releases/tag/v0.2.0) is the published release and contains the release notes. The [changelog](../CHANGELOG.md) records changes by phase, and the [benchmark report](BENCHMARKS.md#v020-release-verification) records dated measurements and their limitations.
 
-## Local release gate
+## Verify the candidate locally
 
-Run the backend suite against a disposable Redis and from a default Python install. Run both Docker smoke tests with a current Compose CLI. The monitoring smoke test queries all eight provisioned panels through Grafana's datasource and requires a cache-hit sample of 50% from paired hits and misses. [Backend and Docker commands](../README.md#development)
+Align the Python package, gateway, and dashboard versions. Run the backend suite against disposable Redis and from a default Python install. Run both Docker smoke tests with a current Compose CLI. The monitoring smoke test checks all eight provisioned Grafana panels and verifies that paired cache hits and misses yield a 50% hit ratio. [Backend and Docker commands](../README.md#development)
 
-With the Node version from `frontend/.nvmrc`, run the browser checks from a fresh checkout. The Pages build writes to the same output directory as the generic demo build, so use a separate checkout if the manual lab is serving the generic build.
+Run the frontend release checks with the Node version from [`frontend/.nvmrc`](../frontend/.nvmrc). Use a separate checkout if the manual lab is running, because the generic demo and Pages builds both write to `dist-demo/`.
 
 ```bash
 cd frontend
@@ -17,25 +17,23 @@ npm run build:pages && npm run e2e:demo
 npm audit --audit-level=low
 ```
 
-Check the Python dependency advisories and run a redacted secret scan over Git history, the release tree, and the built artifacts. Host credentials for the lab stay in the ignored `.manual-testing/` directory. [Manual acceptance and Grafana verification](MANUAL_TESTING.md)
+Check Python dependency advisories. Run a redacted secret scan over Git history, the candidate tree, and the built artifacts. Lab credentials belong in the ignored `.manual-testing/` directory. [Manual acceptance and Grafana verification](MANUAL_TESTING.md)
 
-## Publish the source and verify hosted CI
+## Publish source and verify hosted CI
 
-1. Confirm `origin` points to [Nazir1710/gateforge](https://github.com/Nazir1710/gateforge). Fetch and confirm that the remote branch is an ancestor of the local release. If histories have diverged, review the remote changes before continuing.
-2. Push the prepared local `main` without force, using the repository's normal pull request process if branch protection requires it. Confirm `main` is the default branch. For an existing private repository, review Settings → General → Danger Zone → Change repository visibility before making it public. Enable private vulnerability reporting.
-3. In Actions, open **GateForge verification** on `main` for the release SHA and wait for every job to pass.
+Public operations require maintainer approval. Confirm that `origin` points to [Nazir1710/gateforge](https://github.com/Nazir1710/gateforge), that `main` is the default branch, and that private vulnerability reporting is enabled. Confirm the remote branch is an ancestor of your release SHA before pushing. Use the repository's normal pull request process when required.
 
 ```bash
 git switch main
 git fetch origin
-git merge-base --is-ancestor origin/main HEAD && git push -u origin main
+git merge-base --is-ancestor origin/main HEAD && git push origin main
 gh run list --workflow ci.yml --branch main --commit "$(git rev-parse HEAD)"
 gh run watch RUN_ID --exit-status
 ```
 
 ## Deploy the offline demo
 
-In Settings → Pages, choose **GitHub Actions** as the source. The project site is configured for the `/gateforge/` asset path at `https://nazir1710.github.io/gateforge/`. Configure the `github-pages` environment for `main`. Dispatch the workflow after hosted CI passes and deployment is approved.
+Keep GitHub Pages configured to use **GitHub Actions** and restrict the `github-pages` environment to `main`. Dispatch the Pages workflow after hosted CI passes and deployment is approved.
 
 ```bash
 gh workflow run pages.yml --ref main
@@ -43,27 +41,27 @@ gh run list --workflow pages.yml --branch main
 gh run watch RUN_ID --exit-status
 ```
 
-Open the URL from the deployment job. Check that the sample data banner appears, assets load under `/gateforge/`, a hash route survives reload, and the sample playground sends no fetch, XHR, or WebSocket requests. Update the README demo placeholder once the URL is verified. [GitHub Pages workflow setup](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
+Open the URL from the deployment job. Verify the sample-data banner, assets under `/gateforge/`, hash navigation after reloading, and sample interactions. Confirm the demo sends no gateway fetch, XHR, or WebSocket requests. [Offline dashboard](https://nazir1710.github.io/gateforge/) · [Pages workflow setup](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
 
-## Publish the release
+## Publish a new release
 
-Tag the SHA that passed hosted CI, even if `main` later moves. Replace `VERIFIED_SHA` with that SHA.
+Prepare version-specific release notes with user-facing changes, compatibility, verified test results, and known limitations. For v0.2.0, these include partial cache-directive support, single-worker live dashboard readings, a possible stale-entry window after failed distributed invalidation, and unsupported mixed-policy rolling deployments. [Cache directive behavior and rollout guidance](../README.md#request-directives)
+
+Tag the exact SHA that passed hosted CI and Pages verification after checking that the new tag and release name are unused. Set the example variables before running the commands.
 
 ```bash
-git tag -a v0.2.0 VERIFIED_SHA -m "GateForge v0.2.0"
-git push origin refs/tags/v0.2.0
-gh release create v0.2.0 --verify-tag --title "GateForge v0.2.0" --notes-file docs/RELEASE-NOTES-v0.2.0.md
-gh release view v0.2.0
+git tag -a "$VERSION" "$VERIFIED_SHA" -m "GateForge $VERSION"
+git push origin "refs/tags/$VERSION"
+gh release create "$VERSION" --verify-tag --title "GateForge $VERSION" --notes-file "$NOTES_FILE"
+gh release view "$VERSION"
 ```
 
 Any live gateway deployment needs an ingress and TLS review, egress restrictions, private management routes, and an operator-owned Redis configuration.
 
-## Local release review findings
+## v0.2.0 verification record
 
-| Severity | Finding and resolution |
-| --- | --- |
-| High | In both Vite modes, upstream HTML or SVG could be delivered as a document from the live dashboard origin. The forwarding layer now forces attachment delivery, sets a restrictive response sandbox, and removes browser-control headers. Chrome verifies direct downloads and readable fetch responses with inert fixtures. The live hosting example applies the same boundary. |
-| Medium | The playground limited displayed text after reading the entire response. It now stops consuming the stream when the preview limit is exceeded and bounds request time. |
-| Low | Analytics accepted mostly unchecked JSON after a schema-version check, and the engine declaration included Node 25 even though Vitest excluded it. Live responses now validate nested required fields and types. CI uses the verified Node 22.24.0 release and unsupported Node versions fail the install early. |
+Local verification of candidate `f215685` passed 237 backend tests with Redis and 83 frontend unit tests. The loopback lab checked overlapping requests, fail-closed Redis quotas, cross-replica invalidation, and the offline playground. The release review also checked access controls, key handling, destination validation, cache and cookie isolation, bounded requests, retry safety, concurrent state, and management endpoint protections. The Python and npm advisory checks and redacted Gitleaks scan reported no findings at the time of the review. Browser verification covered Chrome.
 
-The backend review covered access checks, key handling, configured destinations, path and header filtering, cache and cookie isolation, fail-closed Redis quotas, request limits, retry safety, concurrent state, and management endpoint protection. Local backend and Docker checks passed. The Python and npm advisory scans reported zero known findings for the versions checked, and a redacted Gitleaks scan of all local refs found no leaks. Author identities and license attribution remain in history. The publication checklist requires hosted CI and Pages verification on the release commit. Browser verification covers Chrome.
+The review fixed upstream document containment on the live dashboard origin, bounded playground response preview reads, validated nested analytics payloads, and aligned the supported Node engine range with the frontend toolchain. Chrome verified direct document downloads and readable fetch responses with inert fixtures. [Changelog](../CHANGELOG.md#v020) · [Dashboard security](../frontend/README.md#security) · [Live hosting](../frontend/README.md#self-hosting-live-mode)
+
+The rewritten default branch preserves the original release source tree. The published tag retains its original commit. [Hosted CI](https://github.com/Nazir1710/gateforge/actions/runs/52003634272) · [Offline Pages deployment](https://github.com/Nazir1710/gateforge/actions/runs/52003846271)
